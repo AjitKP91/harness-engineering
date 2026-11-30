@@ -260,6 +260,18 @@ Running 500 containerized tasks with $k=5$ trials on every pull request would co
 - **Harbor (Terminal-Bench 2.0 Framework):** Standardizes containerized agent evaluation behind one CLI (`harbor run --dataset terminal-bench@2.0 --agent claude-code --n-concurrent 16`). Every task defines a `Dockerfile`, `instruction.md`, `solution/solve.sh` (oracle verification), and `tests/test.sh` writing `/logs/verifier/reward.txt`. Because the container interface is standardized, teams can benchmark Claude Code, Codex CLI, OpenHands, and custom internal agents apples-to-apples across local Docker or cloud runners like Modal and Daytona.
 - **Inspect AI (UK AISI) & Modern CI Eval Suites:** Open-source Python evaluation framework separating **Datasets**, **Solvers** (your agent harness), **Sandboxes** (Docker/K8s), and **Scorers** (code + LLM judges), complete with built-in transcript viewers and statistical confidence intervals so teams can distinguish real improvements from random variance.
 
+### Evaluation Frameworks Landscape
+
+Depending on whether you are testing multi-turn containerized coding agents, CI prompt guardrails, or scored production traces, teams typically pick from these established frameworks rather than building every dashboard from scratch:
+
+| Framework | Sweet Spot | How Teams Use It |
+| :--- | :--- | :--- |
+| **Inspect AI (UK AISI)** | Sandboxed, multi-turn agent benchmarks (Docker / K8s) | Decouples task datasets, agent solvers, isolated sandboxes, and code/LLM scorers with rich transcript replay. |
+| **Harbor / SWE-bench Harness** | Containerized coding-agent benchmarks | Standardizes Docker-based task definitions (`Dockerfile`, oracle `solve.sh`, hidden `tests/test.sh`) for reproducible multi-agent comparisons. |
+| **Promptfoo** | Declarative CI regression testing & security red-teaming | Runs fast YAML-defined prompt/tool assertions and automated prompt-injection / guardrail red-team suites directly in pull-request CI. |
+| **Braintrust** | Production trace-to-eval loops & experiment comparison | Turns real logged failure traces into versioned eval datasets and shows side-by-side diffs across prompt versions, models, and harness releases. |
+| **DeepEval** | Python / `pytest`-native LLM & agent unit testing | Embeds deterministic assertions, tool-call trajectory checks, and calibrated LLM-as-a-judge rubrics directly inside existing Python test suites. |
+
 ---
 
 ## 6. Common Pitfalls & Failure Modes

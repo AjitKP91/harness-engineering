@@ -37,7 +37,7 @@ In toy demos, the agent loop is an afterthought. In production coding agents, th
 - **Reliability (Task Completion):** Real software bugs rarely yield on the first try. A typical bug fix takes 6 to 25 loop iterations: searching files, reading code, running tests, discovering a surprise, adjusting the patch, and re-testing.
 - **Cost Control:** Because you resend the conversation history on every turn, a runaway loop does not grow linearly in cost; it grows **quadratically** ($1 + 2 + 3 + \dots + N \approx N^2/2$ tokens read unless later optimizations like prompt caching in Chapter 08 reuse the shared prefix). A missing stop check can burn through an entire API budget in two minutes.
 - **Responsiveness & Human Control:** Humans change their minds mid-task (*"Wait; don't touch the database migration yet, check the tests first!"*). If your loop locks out the user until the model finishes 15 steps, the harness feels sluggish and frustrating.
-- **Conversation Integrity:** Model APIs enforce strict grammar rules on message histories (for instance, every tool request must be paired with a matching tool result). A sloppy loop that breaks out early on `max_tokens` or a `Ctrl+C` leaves corrupted history that causes every subsequent API call to fail with `400 Bad Request`.
+- **Conversation Integrity (Keeping the Message Log Valid):** Model APIs require your saved conversation history to follow a strict structure: whenever the model asks to run a tool, the **very next message** in the log must be the result of that tool. Imagine the model asks *"Run `pytest`"*, your harness saves that request, and then the user presses `Ctrl+C` (or the reply gets cut off mid-sentence because it hit the response length limit) before the tool finishes. If the loop simply exits without cleaning up, the log is left with an **unanswered tool request**. When the user types their next message, the API rejects the entire broken history (`400 Bad Request`), stalling every future turn in that session until the dangling request is repaired or removed.
 
 ---
 
@@ -246,7 +246,7 @@ sequenceDiagram
     Note over LLM: Reads tool outputs + user steering and adjusts plan immediately
 ```
 
-> **Design nuance: Steering vs. Follow-Up Queues:** Some harnesses (like Codex CLI and Claude Code) distinguish between **immediate steering** (inject between tool steps *inside* the current turn) and **queued follow-up** (wait until the current turn hits `end_turn`, then automatically start the next turn with the queued message). Giving users both, or letting them press `Enter` to queue and a hotkey to steer immediately: makes an agent feel remarkably collaborative.
+> **Design nuance: Steering vs. Follow-Up Queues:** Some harnesses (like Codex CLI and Claude Code) distinguish between **immediate steering** (inject between tool steps *inside* the current turn) and **queued follow-up** (wait until the current turn hits `end_turn`, then automatically start the next turn with the queued message). Giving users both, or letting them press `Enter` to queue and a hotkey to steer immediately, makes an agent feel remarkably collaborative.
 
 ---
 

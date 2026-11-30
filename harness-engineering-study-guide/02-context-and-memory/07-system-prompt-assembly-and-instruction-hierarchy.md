@@ -278,6 +278,18 @@ How do production harnesses prevent drift **without** breaking the prompt cache?
 
 ---
 
+### 4.6 Prompt Templating, Versioning & Safe Rollouts
+
+Once an agent harness moves from a personal script to a shared product, your system prompt stops being a casual string literal and becomes **production source code**. A tiny wording change in a base prompt can silently drop tool-calling accuracy by 15% or double token usage overnight.
+
+Production teams manage standing prompts with three lightweight disciplines:
+
+1. **Structured Prompt Templates (Not String Concatenation):** Assemble the base prompt from named, testable template blocks (identity, tool usage rules, safety policy, repo rules slot) with explicit placeholders rather than fragile `+=` string appends. Keep template interpolation deterministic so identical inputs always produce byte-identical prefixes for prompt caching (Chapter 08).
+2. **Immutable Prompt Versions Linked to Traces & Evals:** Stamp every compiled prompt with a semantic version or short content hash (for example, `prompt_version: "coding-v2.4@8f3a9c"`). Attach that identifier to every OpenTelemetry trace (Chapter 38) and evaluation run (Chapter 40) so you can answer *"Did pass rates drop because of a model update or because of yesterday's prompt edit?"*
+3. **Version-Controlled Rollouts & Instant Rollback:** Store prompt templates in Git (or a versioned prompt registry) behind code review and CI evaluation gates. When rolling out a major prompt rewrite across a fleet of users, canary it to a small percentage of sessions, compare tool-error rates and cost against the prior version, and keep instant rollback one config flip away.
+
+---
+
 ## 5. How Real Harnesses Do It
 
 Let's look at how leading real-world harnesses assemble instructions and resolve hierarchies:

@@ -243,6 +243,26 @@ If your cross-vendor fallback swaps models mid-session, ensure your **tool schem
 
 ---
 
+### 4.5 Centralized AI Gateways & Open-Weight Self-Hosted Serving
+
+In a small team or local CLI, routing logic lives inside the harness process itself. Once dozens of engineers, CI pipelines, and internal services run agents concurrently, organizations introduce a shared **AI Gateway** between every harness and every model provider.
+
+#### What a Centralized AI Gateway Owns
+Instead of scattering raw Anthropic, OpenAI, and Gemini keys onto every laptop and CI runner, every harness points its `BASE_URL` at one internal gateway (such as LiteLLM Proxy, Portkey, or Envoy AI Gateway):
+- **Virtual Keys & Auth:** Engineers receive scoped, revocable virtual tokens; real upstream provider keys remain locked inside the gateway (matching the proxy pattern from Chapter 25).
+- **Org-Wide Routing, Quotas & Caching:** Enforces per-team spend caps, global `RPM`/`ITPM` rate limits, automatic multi-region failover, and optional gateway-level exact or semantic response caching for repeated non-agentic queries.
+- **Unified Audit & Compliance Logging:** Captures every prompt, model version, token count, and latency metric in one centralized log stream for security reviews and finance chargebacks (Chapter 38).
+
+#### Serving Open-Weight Models (vLLM, SGLang, Ollama)
+Not every workload calls a hosted frontier API. Teams increasingly route high-volume, privacy-sensitive, or air-gapped tasks to **open-weight models** served locally via **Ollama** (great for laptop prototyping) or on dedicated GPU clusters via **vLLM** or **SGLang**.
+
+When adding an open-weight deployment to your harness router, account for three practical differences:
+1. **Enable Prefix Caching Explicitly on the Inference Engine:** Self-hosted servers only deliver prompt-cache speedups when KV prefix reuse is turned on (for example, Automatic Prefix Caching in vLLM or RadixAttention in SGLang) and your router maintains session affinity to the same GPU replica.
+2. **Validate Tool-Calling & Structured Output Parsers:** Open-weight models rely on server-side tool-call parsers and grammar/guided-decoding engines to emit valid JSON arguments. Verify that your serving engine correctly parses parallel tool calls and rejects malformed arguments cleanly (Chapter 03).
+3. **Gate Autonomy With Your Eval Suite:** Open-weight models often excel at fast, cheap subagent jobs (summarization, log triage, boilerplate generation, embedding search) while trailing frontier models on long-horizon 30-turn refactors. Measure `pass@k` and `pass^k` (Chapter 40) before assigning an open-weight tier to autonomous code editing.
+
+---
+
 ## 5. How Real Harnesses Do It
 
 - **LiteLLM Proxy & Router:** The most widely adopted open-source LLM gateway. LiteLLM normalizes 100+ providers into one OpenAI/Anthropic-compatible API, tracks per-deployment `rpm`, `tpm`, `itpm`, and `otpm` in memory or Redis, puts failing deployments into configurable cooldown windows on `429`/`529`/`503`, supports explicit `fallbacks` and `context_window_fallbacks` (automatically routing oversized prompts to a 1M-token model), translates Anthropic `cache_control` blocks across Bedrock and Vertex AI, and supports **cache-aware session affinity** so multi-turn conversations stay pinned to warm deployments.

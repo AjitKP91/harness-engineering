@@ -300,6 +300,23 @@ Protect local agent servers with **defense in depth**:
 
 ---
 
+### 4.6 Event-Driven Triggers & Input Normalization (The Perception Layer)
+
+Interactive CLI and IDE sessions start when a human types a prompt. Many production agent harnesses, however, are **event-driven**: they wake up automatically in response to external signals even when no developer is sitting at a keyboard.
+
+Common non-interactive ingress triggers include:
+- **Repository & CI Webhooks:** A pull request opens, a reviewer leaves `@bot fix lint`, or a nightly build turns red.
+- **Chat & Incident Events:** A Slack thread mention, a PagerDuty alert, or a new Jira/Linear bug ticket.
+- **Scheduled Triggers (Cron / Timers):** Daily dependency audits, flaky-test triage runs, or weekly documentation drift checks.
+
+Before any raw external event reaches the agent loop, well-engineered harnesses pass it through a deterministic **Perception / Input-Normalization Layer**:
+
+1. **Authenticate & Deduplicate First:** Verify webhook cryptographic signatures (e.g., HMAC-SHA256 headers) and check an idempotency key (`delivery_id` / `event_id`). Webhook senders routinely retry on slow HTTP responses; without deduplication, a single GitHub comment can spawn three colliding agents on the same branch.
+2. **Parse & Normalize Multimodal Payloads:** Convert messy inputs (JSON webhook payloads, stack traces, attached screenshots, PDFs, or diff hunks) into a uniform internal `NormalizedInput` envelope containing concise text, offloaded artifact paths for huge payloads (Chapter 11), and structured metadata (repo, branch, sender identity).
+3. **Classify, Route & Tag Trust Level:** Decide deterministically whether the event should trigger a lightweight triage model, a full coding sandbox, or be ignored (for example, ignoring bot-authored comments to prevent infinite bot-to-bot reply loops!). Crucially, stamp external triggers (like public GitHub issues or inbound emails) with an **untrusted source tag** so the harness's prompt-injection and permission policies (Chapters 23–24) enforce stricter approval and egress limits automatically.
+
+---
+
 ## 5. How Real Harnesses Do It
 
 The 2025–2026 coding-agent ecosystem has converged decisively on decoupled client-server architectures:

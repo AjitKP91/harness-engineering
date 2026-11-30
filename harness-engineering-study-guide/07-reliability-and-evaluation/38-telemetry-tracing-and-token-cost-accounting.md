@@ -221,6 +221,18 @@ Design your **Budget Enforcer** with **four layers of defense**:
 - **OpenAI Agents SDK & Codex CLI:** Propagate trace contexts automatically across agent handoffs, tool calls, and subagents, recording structured usage payloads (`input_tokens`, `cached_tokens`, `output_tokens`, `reasoning_tokens`) per turn and supporting pluggable OTel/Langfuse/Arize exporters.
 - **LiteLLM Proxy & Enterprise AI Gateways:** Sit between developer harnesses and upstream model providers to enforce centralized per-key/per-team spend caps, track exact model pricing tables in one place, and automatically reject requests with HTTP 400/429 once a budget ceiling is hit, so even a buggy client harness cannot overspend.
 
+### Observability Backend Ecosystem
+
+Because modern harnesses emit standard **OpenTelemetry (OTLP)** spans, you are rarely locked into a single monitoring tool. Teams typically wire their collector to one of these backends depending on workflow:
+
+| Tool / Platform | Primary Strength | Typical Fit |
+| :--- | :--- | :--- |
+| **OpenTelemetry Collector (OTLP)** | Vendor-neutral instrumentation & routing layer; fans out traces/metrics to any backend without changing harness code. | Universal foundation for every production harness. |
+| **Langfuse** | Open-source, self-hostable LLM observability with nested agent traces, token/cost dashboards, prompt-version linking, and trace-to-eval scoring. | Teams wanting open-source control plus LLM-specific trace inspection. |
+| **LangSmith** | Deep multi-turn trajectory viewer, latency/cost attribution, and tight feedback loops from production traces into evaluation datasets. | Teams running complex multi-step agent graphs and iterative dataset curation. |
+| **Datadog LLM Observability** | Correlates LLM spans directly with backend microservices, Kubernetes pods, DB queries, and alerting rules in one pane. | Enterprises already standardized on Datadog APM and infrastructure monitoring. |
+| **OpenObserve / Grafana Tempo** | High-volume, cost-efficient open-source storage for raw OTLP traces, logs, and Prometheus metrics at scale. | Infrastructure-heavy teams storing millions of raw agent spans cheaply. |
+
 ---
 
 ## 6. Common Pitfalls & Failure Modes

@@ -296,6 +296,20 @@ If you are building or auditing a coding agent today, walk through this checklis
 
 ---
 
+### 4.6 Input & Output Guardrails (Content Filters & Final-Response Validation)
+
+So far we have focused on **action guardrails** inside the tool loop (blocking dangerous shell commands, untrusted writes, and data exfiltration). Complete production agent architectures also place lightweight **bookend guardrails** at the two outer edges of the harness:
+
+| Guardrail Stage | Runs When | What It Checks | Action on Violation |
+| :--- | :--- | :--- | :--- |
+| **Input Guardrails** | Before user or event text enters the main LLM | Content-safety / moderation filters, known jailbreak/injection classifiers, abusive request rate limits, and incoming PII scrubbing when regulated data should not reach third-party model APIs. | Block with a clear policy message, redact sensitive spans, or route to a restricted read-only profile. |
+| **Tool / Action Guardrails** | Before and after every tool call inside the loop | Shell AST allowlists, OS kernel sandbox boundaries, approval gates for irreversible side effects, and taint-based egress blocks (Chapters 21–23, 25, 32). | Deny tool call, pause for human approval, or scrub returned output. |
+| **Output Guardrails** | After the model drafts its final reply, before showing the user or posting externally | Secret & PII egress scanning (Chapter 25), content-safety / compliance filters, Markdown remote-image/XSS sanitization, structured schema validation, and deterministic verification (confirming cited files, line numbers, or test passes actually exist). | Redact leaked strings, reject and ask the model to regenerate cleanly (bounded retries), or substitute a safe fallback response. |
+
+**Key design principle:** Run deterministic checks (regex/entropy secret scanners, schema validators, Markdown URL sanitizers) synchronously because they take `< 2 ms` and never hallucinate. If you add probabilistic safety classifiers (moderation APIs or small guard models), run them in parallel with bounded timeouts and **never** use them as a replacement for kernel sandboxes or tool allowlists.
+
+---
+
 ## 5. How Real Harnesses Do It
 
 Production coding agents combine several of these layers rather than betting everything on a single silver bullet:
