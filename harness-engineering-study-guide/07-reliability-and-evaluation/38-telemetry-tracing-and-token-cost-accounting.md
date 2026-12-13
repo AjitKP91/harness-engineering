@@ -1,49 +1,33 @@
-> **Module 7: Reliability & Evaluation** | Prerequisites: Chapters 08, 09 & 37 | Reading Time: ~24 min
+> **Module 7: Reliability & Evaluation** | Prerequisites: Chapters 08, 09 & 37 | Reading Time: ~14 min
 >
 > [← 37. Transcript Logging & Deterministic Replay](./37-transcript-logging-and-deterministic-replay.md) | [Table of Contents](../README.md) | [39. Model Routing & Rate-Limit Fallbacks →](./39-model-routing-and-rate-limit-fallbacks.md)
 
 # 38. Telemetry, Tracing & Token/Cost Accounting
 
-In Chapter 37, we built the session's local black box (`.jsonl` transcripts) so you can debug a single run. Now zoom out: imagine your agent harness is running across 200 engineers, or 5,000 CI pull-request jobs a day.
-
-Suddenly, someone asks:
-- *"Why did our average task latency jump from 28 seconds to 65 seconds after Tuesday's release?"*
-- *"Our API bill tripled overnight, which repo, model, or tool loop burned \$4,200?"*
-- *"Did our prompt caching refactor actually increase cache hits, or did a hidden bug break prefix stability?"*
-
-You cannot answer those questions by reading individual `.jsonl` files one by one. You need **Telemetry, Distributed Tracing, and Exact Token/Cost Accounting**: plus **hard budget kill switches** that stop a runaway agent loop before it drains your monthly API quota at 3 a.m.
+Individual `.jsonl` transcripts (Ch. 37) debug one session; across 200 engineers or 5,000 CI runs a day, you need fleet-wide visibility into latency regressions, cache-hit drops, multi-agent flamegraphs, exact multi-bucket USD accounting, and **hard budget kill switches** that stop runaway overnight loops.
 
 ---
 
 ## 1. The Simple Idea
 
-Think of running a busy commercial restaurant kitchen (scaled up to a chain of 50 restaurants):
+Scaled to a 50-restaurant chain:
+- A **transcript** (Ch. 37) is security-camera footage of one dinner order.
+- **Distributed Tracing** is a color-coded stopwatch showing Order #482 spent 11 of 18 minutes waiting on the grill, not the waiter.
+- **Cost Accounting & Budgets** is the cash register + automatic gas shutoff valve knowing saffron costs 50× more than salt and stopping a faulty stove before it burns \$500 on one soup.
 
-- A **transcript** *(Ch. 37)* is the security camera footage of one specific dinner order. Great for investigating a complaint.
-- **Distributed Tracing** is a **color-coded stopwatch timeline** showing that Order #482 took 18 minutes total: 2 min taking the order, 11 min waiting on the grill, 3 min plating, and 2 min waiting on a runner. Instantly, you see the bottleneck is the grill, not the waiter.
-- **Cost Accounting & Budgets** is the **cash register + circuit breaker** that knows saffron costs 50x more per gram than salt, calculates the exact profit margin of every plate, and automatically shuts off the gas valve if a faulty stove tries to burn \$500 of fuel on a single soup.
-
-**What breaks if you don't have it?**
-1. **Invisible cache regressions:** A tiny bug (like putting a timestamp in the system prompt, *Ch. 08*) silently drops your prompt cache hit rate from 90% to 0%, multiplying your monthly bill by 5x–10x without throwing a single error!
-2. **Wrong cost math:** Treating all input tokens as full price, or forgetting that **reasoning/thinking tokens** are billed at expensive output rates, makes your reported spend wildly inaccurate.
-3. **Runaway overnight spend:** One stuck subagent loop retrying a failing build 400 times in CI can burn hundreds of dollars before anyone wakes up.
+Without telemetry, harnesses suffer **invisible cache regressions** (90% → 0% multiplying bills 5×–10× silently), **wildly wrong cost math** ignoring reasoning/cache buckets, and **3 a.m. runaway loops**.
 
 ---
 
 ## 2. Why This Matters in a Real Agent Harness
 
-Observability turns harness engineering from guesswork into an **exact science**:
-
-- **Pinpoint real bottlenecks:** Without span timelines, teams routinely blame "slow LLMs" when 70% of wall-clock time is actually spent waiting on an unindexed `grep`, a cold LSP startup, or a slow Docker container boot.
-- **Verify optimizations with hard numbers:** When you ship micro-compaction *(Ch. 10)* or deferred tool loading *(Ch. 12)*, metrics immediately prove whether **tokens per resolved task** went down, or accidentally went *up* because the model had to re-read files!
-- **Multi-agent visibility:** When a parent agent spawns 4 parallel subagents *(Ch. 26)* and calls 2 remote MCP servers *(Ch. 19)*, distributed trace IDs stitch the entire tree together into one visual flamegraph.
-- **Enterprise trust & chargeback:** Organizations deploying coding agents need exact cost attribution per user, team, repository, and CI pipeline, and guaranteed spend ceilings.
+Observability turns harness engineering from guesswork into measurement: pinpointing whether slowness comes from LLMs vs. unindexed `grep`/cold LSP/Docker boot, verifying whether compaction (Ch. 10) or deferred loading (Ch. 12) actually lowered **tokens per resolved task**, stitching parallel subagent (Ch. 26) and MCP (Ch. 19) trees into one flamegraph, and enabling enterprise chargeback + spend caps.
 
 ---
 
 ## 3. The Big Picture
 
-In **OpenTelemetry (OTel)**, the industry-standard open-source observability framework, one end-to-end user task is a **Trace** (identified by a `trace_id`), broken into nested timed units of work called **Spans** (each with a `span_id` and `parent_span_id`).
+In **OpenTelemetry (OTel)**, one end-to-end user task is a **Trace** (`trace_id`) composed of nested timed **Spans** (`span_id`, `parent_span_id`):
 
 <!-- visual:otel-trace-waterfall -->
 ```mermaid
@@ -71,193 +55,103 @@ flowchart TD
     T3 --> T3A & T3B
 ```
 
-Notice how one glance reveals everything: Turn 2 took the longest, not because of the main LLM, but because the `bash` test run inside the subagent took 2.7 seconds, and the subagent smartly used a faster, cheaper model.
-
 ---
 
 ## 4. Deep Dive: Subtopic by Subtopic
 
-### 4.1 Distributed Tracing for Agents (Traces → Spans)
+### 4.1 Distributed Tracing: Traces, Spans & Context Propagation
 
-If you are new to observability, only four vocabulary words matter:
+Four vocabulary terms cover everything: **Trace** (one full task linked by `trace_id`), **Span** (one timed unit with key-value attributes), **Context Propagation** (`traceparent` passed into subagents and remote MCP headers so child spans nest cleanly), and **Metric** (aggregated counters/histograms like P95 TTFT or USD/hour).
 
-| Term | Plain-English Meaning | In an Agent Harness |
-| :--- | :--- | :--- |
-| **Trace** | The complete journey of one request/task from start to finish, linked by one `trace_id`. | One user prompt or one autonomous CI task. |
-| **Span** | A single timed step inside a trace, with start time, end time, status, and key-value **attributes**. | One LLM API call, one tool execution, one compaction pass, or one subagent run. |
-| **Context Propagation** | Passing `traceparent` (`trace_id` + `parent_span_id`) across process or network boundaries. | Passing the parent span ID into spawned subagents and remote MCP HTTP headers so child spans nest cleanly under the parent! |
-| **Metric** | A lightweight numeric measurement aggregated over time (counters, histograms, gauges). | P95 TTFT latency, total USD spend per hour, cache hit ratio across all users. |
-
-#### Designing the 5-Level Agent Span Hierarchy
-Keep your span tree clean and predictable:
-1. **Session / Task Root Span (`invoke_agent`):** Lives for the entire user request. Carries `session.id`, `gen_ai.agent.name`, repo hash, and final outcome (`resolved`, `cancelled`, `budget_exceeded`, `error`).
-2. **Turn Span (`agent.turn`):** Groups one ReAct iteration *(Ch. 01)*: making it easy to spot multi-turn loops.
-3. **LLM Inference Span (`chat <model>`):** Wraps the provider HTTP call, recording exact token counts, finish reason, and time-to-first-token (TTFT).
-4. **Tool Execution Span (`execute_tool <name>`):** Wraps each local tool or MCP call, recording `gen_ai.tool.name`, `gen_ai.tool.call.id`, exit status, and whether it required user approval (separating **human wait time** from actual tool execution time!).
-5. **Subagent Span (`invoke_agent <subagent>`):** A child `invoke_agent` span linked to its parent via `parent_span_id`, so nested work never floats as an orphan trace.
-
-> **Crucial timing detail:** If a tool waits 45 seconds for a human to click **"Approve"**, record approval wait as its own child span (`human.approval_wait`); otherwise your tool-latency dashboards will look falsely slow!
-
----
+Organize spans in **five levels**: (1) `invoke_agent` root span (`session.id`, outcome), (2) `agent.turn` ReAct iteration, (3) `chat <model>` inference (tokens, finish reason, TTFT), (4) `execute_tool <name>` (tool name, call ID, exit status; **always split `human.approval_wait` into its own span** so 45s of human review never pollutes tool latency!), and (5) child `invoke_agent <subagent>`.
 
 ### 4.2 OpenTelemetry GenAI Semantic Conventions
 
-In the early days of AI tooling, every framework invented its own attribute names (`llm.tokens.prompt`, `openai_input_tokens`, `promptTokens`), making dashboards incompatible. Today, the **OpenTelemetry GenAI Semantic Conventions** (`open-telemetry/semantic-conventions-genai`) define a vendor-neutral `gen_ai.*` vocabulary supported across observability backends (Jaeger, Grafana Tempo, Datadog, SigNoz, Sentry, Dynatrace, Honeycomb, Langfuse, Phoenix).
+The vendor-neutral **OTel GenAI Semantic Conventions** (`open-telemetry/semantic-conventions-genai`, pin a schema version while `gen_ai.*` matures under Development) work across Jaeger, Tempo, Datadog, SigNoz, Sentry, Honeycomb, Langfuse, and Phoenix:
 
-*(Note: As of 2025–2026, the `gen_ai.*` namespace is actively maturing under Development status, so production harnesses pin a specific semantic-convention schema version in their instrumentation layer.)*
-
-#### Core Span Naming & Attributes
-
-| Span Type | Recommended Span Name | Key Standard Attributes |
+| Span Type | Span Name | Standard Attributes |
 | :--- | :--- | :--- |
 | **Agent Run** | `invoke_agent {gen_ai.agent.name}` | `gen_ai.operation.name = "invoke_agent"`, `gen_ai.agent.name`, `gen_ai.agent.id`, `gen_ai.conversation.id` |
-| **LLM Call** | `{gen_ai.operation.name} {gen_ai.request.model}` (e.g., `chat claude-sonnet-4-6`) | `gen_ai.operation.name = "chat"` (or `"generate_content"`), `gen_ai.provider.name` (`"anthropic"`, `"openai"`, `"gcp.vertex_ai"`), `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.response.finish_reasons` |
-| **Token Usage** *(on LLM Span)* | *(attributes on the LLM span)* | Core: `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` · Development/extended: `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_creation.input_tokens`, `gen_ai.usage.reasoning.output_tokens` |
-| **Tool Call** | `execute_tool {gen_ai.tool.name}` | `gen_ai.operation.name = "execute_tool"`, `gen_ai.tool.name`, `gen_ai.tool.call.id`, `gen_ai.tool.type` (`"function"` or `"extension"` / MCP) |
+| **LLM Call** | `{gen_ai.operation.name} {gen_ai.request.model}` | `gen_ai.operation.name = "chat"`/`"generate_content"`, `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.response.finish_reasons` |
+| **Token Usage** | *(on LLM span)* | Core: `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` · Extended: `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_creation.input_tokens`, `gen_ai.usage.reasoning.output_tokens` |
+| **Tool Call** | `execute_tool {gen_ai.tool.name}` | `gen_ai.operation.name = "execute_tool"`, `gen_ai.tool.name`, `gen_ai.tool.call.id`, `gen_ai.tool.type` (`"function"`/`"extension"`) |
 
-#### Standard OTel GenAI Metrics
-Alongside spans, emit aggregated histograms/counters:
-- `gen_ai.client.token.usage` (Histogram, unit: `{token}`, split by `gen_ai.token.type`: `input` vs `output`)
-- `gen_ai.client.operation.duration` (Histogram, unit: `s`)
-- `gen_ai.server.time_to_first_token` / client-side `gen_ai.client.operation.time_to_first_chunk` (Histogram, unit: `s`)
+Emit standard histograms: `gen_ai.client.token.usage`, `gen_ai.client.operation.duration`, and `gen_ai.server.time_to_first_token` / `gen_ai.client.operation.time_to_first_chunk`. **Privacy rule:** Omit raw prompts/code (`gen_ai.input.messages`) by default unless opted-in and redacted (Ch. 37).
 
-> **Privacy rule for OTel:** By default, **do not attach raw prompt text or raw code snippets** (`gen_ai.input.messages` / `gen_ai.output.messages`) to exported telemetry spans unless the user explicitly opts in, and always pass opted-in content through your secret redactor *(Ch. 37)*. Metadata-only traces (durations, token counts, tool names, error codes) give you 95% of operational insight with zero source-code leakage!
+### 4.3 Six High-Signal Harness Metrics
 
----
+1. **P50/P95 TTFT & TPOT:** High TTFT flags cold caches or bloated contexts (Ch. 08, 09).
+2. **Latency Breakdown:** Split wall-clock time into `llm_ms`, `tool_ms`, `human_approval_ms`, and `harness_overhead_ms`.
+3. **Prompt Cache Hit Ratio:** $\text{Cache Hit Ratio} = \text{cache\_read\_input\_tokens} / \text{total\_input\_tokens}$ (healthy multi-turn sessions sit at **75%–95%**; <50% signals prefix breakage).
+4. **Tool Failure Rate (by Tool & Class):** Separate `edit_file` mismatch bugs (Ch. 14) from expected TDD `bash` test failures and `mcp_*` infra errors.
+5. **Tokens & Cost per Resolved Task:** A cheap model burning 18 turns / 400k tokens can cost *more* than a frontier model finishing in 4 turns / 60k tokens.
+6. **Loop / Intervention Rate:** Share of runs hitting doom loops (Ch. 05), turn caps, or user `Ctrl+C` aborts.
 
-### 4.3 Measuring What Actually Matters
+### 4.4 Accurate Cost Accounting (Five Token Buckets)
 
-Avoid "vanity dashboards" packed with useless averages. In a coding-agent harness, **six high-signal metrics** tell you almost everything about user experience, reliability, and efficiency:
+Naive `input * in_price + output * out_price` misses by **300%–800%**. Modern APIs bill across **five buckets** (plus optional `> 200k` long-context 2× surcharges):
 
-1. **TTFT (Time-To-First-Token) & TPOT (Time-Per-Output-Token):**
-   - **TTFT** is how long the user stares at a blank spinner before the first token arrives (dominated by prompt prefill + provider queue time). Track **P50 and P95**: not the mean!
-   - **TPOT** (or tokens/sec) is streaming smoothness once output begins.
-   - *Why it matters:* A 6-second TTFT feels sluggish even if total task time is fine. High TTFT usually signals either a cold prompt cache or oversized context windows *(Ch. 08, 09)*.
-2. **End-to-End Task Latency (split by LLM vs. Tool vs. Human Wait):**
-   - Always decompose wall-clock time into `llm_ms`, `tool_ms`, `human_approval_ms`, and `harness_overhead_ms`.
-3. **Prompt Cache Hit Ratio:**
-   $$\text{Cache Hit Ratio} = \frac{\text{cache\_read\_input\_tokens}}{\text{total\_input\_tokens}}$$
-   - In a healthy multi-turn coding session (5+ turns), this should sit around **75%–95%**. If it suddenly drops below 50%, something is busting your prompt prefix!
-4. **Tool Failure Rate (by Tool Name & Error Class):**
-   - Track failure percentages separately for `edit_file` (e.g., stale-line / search-block mismatch: a sign your edit format or error feedback needs work, *Ch. 14*) vs. `bash` (often expected during TDD when running failing tests first!) vs. `mcp_*` (infrastructure instability).
-5. **Tokens per Resolved Task (and Cost per Resolved Task):**
-   - The ultimate north-star efficiency metric. A cheaper model that takes 18 turns and 400k tokens to fix a bug can easily cost *more* (and feel worse) than a stronger model that fixes it in 4 turns and 60k tokens!
-6. **Loop / Intervention Rate:**
-   - Percentage of sessions hitting doom-loop detectors *(Ch. 05)*, hard turn caps, or user `Ctrl+C` cancellations mid-turn. A spike here is an immediate red flag after a prompt or model change.
-
----
-
-### 4.4 Accurate Cost Accounting (Input, Output, Cache Read, Cache Write, Reasoning)
-
-If your cost calculator simply does `input_tokens * input_price + output_tokens * output_price`, your numbers can be off by **300% to 800%**!
-
-Modern LLM APIs bill across **five distinct token buckets**: and providers report them differently!
-
-| Token Bucket | Typical Price Multiplier (vs. Base Input) | Billing Gotcha to Watch Out For |
+| Bucket | Typical Multiplier (vs. Base Input) | Billing Nuance |
 | :--- | :--- | :--- |
-| **Uncached Input Tokens** | `1.0x` | Regular prompt tokens processed fresh. |
-| **Cache Write (Creation) Tokens** | `1.25x` (5-min TTL) or `2.0x` (1-hr TTL) on Anthropic; `1.0x` (free writes) on OpenAI/Gemini | Writing to Anthropic's explicit prompt cache costs a small premium upfront, which pays off on the very next turn. |
-| **Cache Read (Hit) Tokens** | `0.1x` (90% off!) to `0.25x` (75% off) | Huge savings on multi-turn agent histories. |
-| **Visible Output Tokens** | `3x` to `5x` base input | Generated text and tool call JSON arguments. |
-| **Reasoning / Thinking Tokens** | Same as **Output Tokens** (`3x`–`5x`) | Even when hidden or summarized in the UI, thinking tokens are billed as output! |
+| **Uncached Input** | `1.0x` | Freshly processed prompt tokens. |
+| **Cache Write** | `1.25x` (5m) / `2.0x` (1h) Anthropic; `1.0x` OpenAI/Gemini | Small upfront premium paying off on turn 2. |
+| **Cache Read** | `0.1x`–`0.25x` | 75%–90% multi-turn discount. |
+| **Visible Output** | `3x`–`5x` | Text and tool-call JSON arguments. |
+| **Reasoning / Thinking** | Same as **Output (`3x`–`5x`)** | Billed at output rates even when hidden/summarized! |
 
-#### The #1 Provider Accounting Bug: Inclusive vs. Exclusive Counts!
-Every harness engineer gets bitten by this once: make sure it isn't you:
+**#1 Provider Bug (Inclusive vs. Exclusive Counts):**
+- **OpenAI & Gemini (Inclusive):** `input_tokens` *includes* `cached_tokens`, so $\text{uncached\_in} = \text{input\_tokens} - \text{cache\_read\_tokens}$ (and `output_tokens` includes `reasoning_tokens`; check Gemini `thoughtsTokenCount` in your adapter).
+- **Anthropic Messages API (Exclusive Input):** `usage.input_tokens` is *uncached only*, so $\text{total\_in} = \text{input\_tokens} + \text{cache\_creation\_input\_tokens} + \text{cache\_read\_input\_tokens}$ (avoiding bogus `4500%` cache hit ratios!).
 
-- **OpenAI & Gemini APIs (Inclusive):** `prompt_tokens` (or `input_tokens`) **already includes** `cached_tokens`. To compute uncached input tokens, you **must subtract**:
-  $$\text{uncached\_in} = \text{input\_tokens} - \text{cache\_read\_tokens}$$
-  Likewise, `completion_tokens` (or `output_tokens`) **already includes** `reasoning_tokens` (though Gemini sometimes reports `thoughtsTokenCount` separately: always check your provider adapter!).
-- **Anthropic Messages API (Exclusive for Input):** `usage.input_tokens` is **only the uncached portion**! Total input tokens is the **sum**:
-  $$\text{total\_in} = \text{input\_tokens} + \text{cache\_creation\_input\_tokens} + \text{cache\_read\_input\_tokens}$$
-  Forgetting this makes Anthropic's cache hit ratio look impossible (e.g., `cache_read = 18,000` while `input_tokens = 400`, yielding a nonsensical `4500%` hit rate!).
-
-**Best practice:** Normalize every provider's raw `usage` JSON into one canonical `NormalizedUsage` struct inside your provider adapter *(Ch. 39)* before it ever touches telemetry, pricing, or budget logic:
-- `uncached_input_tokens`
-- `cache_write_input_tokens` (optionally split by TTL tier, e.g., 5m vs 1h)
-- `cache_read_input_tokens`
-- `visible_output_tokens`
-- `reasoning_output_tokens`
-- *(Plus long-context tier flags: several models apply a 2x pricing multiplier when a single call's total input exceeds 200k tokens!)*
-
-#### Worked Pricing Example (One Real Agent Turn)
-Suppose a turn calls a model priced at **\$3 / 1M base input**, **\$3.75 / 1M cache write**, **\$0.30 / 1M cache read**, and **\$15 / 1M output** (including reasoning), with:
-- `uncached_input`: `1,200` tokens
-- `cache_write`: `4,000` tokens
-- `cache_read`: `40,000` tokens
-- `visible_output`: `300` tokens
-- `reasoning_output`: `1,700` tokens
+**Worked Example:** At \$3/1M input, \$3.75/1M cache write, \$0.30/1M cache read, \$15/1M output, one turn with 1,200 uncached, 4,000 cache write, 40,000 cache read, 300 visible + 1,700 reasoning output costs:
 
 $$\text{Cost} = \frac{1{,}200 \times 3 + 4{,}000 \times 3.75 + 40{,}000 \times 0.30 + (300 + 1{,}700) \times 15}{1{,}000{,}000} = \$0.0606$$
 
-Compare that to naive math without prompt caching: `(45,200 × 3 + 2,000 × 15) / 1M = $0.1656`; nearly **3x higher**! Accurate bucket accounting shows the true economics of your harness.
+versus \$0.1656 naive uncached math (~3× higher). Always normalize into a mutually exclusive `NormalizedUsage` inside your adapter (Ch. 39).
 
----
+### 4.5 Budgets, Quotas & Runaway-Spend Kill Switches
 
-### 4.5 Budgets, Quotas, and Runaway-Spend Kill Switches
-
-In interactive CLI usage, a human sees the terminal scrolling and hits `Ctrl+C` if an agent goes off the rails. In **headless CI, background automations, and multi-agent swarms**, nobody is watching. A runaway loop can silently burn through a team's API budget in minutes.
-
-Design your **Budget Enforcer** with **four layers of defense**:
-
-1. **Multi-Scope Hierarchical Budgets:**
-   - **Per-Turn / Per-Call Cap:** Maximum `max_output_tokens` and reasoning budget on a single request.
-   - **Per-Session / Per-Task Cap:** e.g., `max_cost_usd = 2.00` (interactive) or `max_cost_usd = 0.50` (CI bot), plus `max_turns = 40`.
-   - **Shared Parent + Subagent Pool:** **Critical!** Subagents must draw from the *parent session's* shared budget ledger, never give each of 10 spawned subagents its own fresh \$5 allowance, or a single task suddenly has a \$55 ceiling!
-   - **Org / User Rolling Quota:** Daily or monthly spend limit enforced at your API gateway or proxy.
-2. **Pre-Flight Reservation (Before Calling the LLM):**
-   Before every LLM API call, estimate the worst-case incremental cost (current prompt tokens + `max_output_tokens`). If `spent + estimated > hard_cap`, stop *before* sending the request.
-3. **Soft Warning → Graceful Wrap-Up → Hard Kill Switch:**
-   - At **80% of budget** (soft threshold): inject a system nudge into the next turn: *"[Budget Notice: 80% of session budget used. Avoid broad exploration; finish verification and summarize your status.]"*
-   - At **100% of budget** (hard threshold): **immediately abort the loop** (cancelling any in-flight subagents via `AbortController` / cancellation token), transition the session state machine to `budget_exceeded` *(Ch. 06)*, persist all work done so far, and present a clear cost breakdown so the user can either stop or explicitly raise the cap (`--max-budget-usd`).
-4. **Spend-Velocity Anomaly Detector:**
-   Even under a \$10 cap, spending \$2.00 in 20 seconds usually indicates a tight infinite retry loop or broken cache. A velocity circuit breaker pauses execution and alerts the user if burn rate spikes abnormally.
+1. **Hierarchical Scopes:** Per-call output/thinking cap, per-session USD + turn cap, **shared parent + subagent pool** (never give 10 subagents fresh \$5 caps turning \$5 into \$55!), and gateway org/user rolling quotas.
+2. **Pre-Flight Reservation:** Estimate worst-case incremental cost before calling the LLM; block before sending if `spent + estimated > hard_cap`.
+3. **80% Soft Warning → 100% Hard Kill Switch:** Inject a wrap-up nudge at 80% so the agent finishes cleanly; at 100%, cancel in-flight subagents (`asyncio.Task.cancel()`), transition to `budget_exceeded` (Ch. 06), persist work, and let the user raise `--max-budget-usd` if desired.
+4. **Spend-Velocity Breaker:** Pause and alert if burn rate spikes abnormally (e.g., \$2.00 in 20 seconds).
 
 ---
 
 ## 5. How Real Harnesses Do It
 
-- **Claude Code (Built-in OTel + `/cost` + `--max-budget-usd`):** Ships native OpenTelemetry export (`CLAUDE_CODE_ENABLE_TELEMETRY=1`) emitting metrics and events for token usage (input, output, cache read, cache creation), USD cost, session duration, and active tool calls. Interactive users can inspect live session spend via `/cost`, while headless/CI runs enforce hard spend ceilings with `--max-budget-usd` and `--max-turns`.
-- **Gemini CLI (Native OTel Telemetry):** Includes built-in OpenTelemetry instrumentation exporting traces and metrics to local collectors or Google Cloud Monitoring, tracking model latency, token breakdowns (including cached and thinking tokens), tool call success/failure rates, and session outcomes.
-- **OpenAI Agents SDK & Codex CLI:** Propagate trace contexts automatically across agent handoffs, tool calls, and subagents, recording structured usage payloads (`input_tokens`, `cached_tokens`, `output_tokens`, `reasoning_tokens`) per turn and supporting pluggable OTel/Langfuse/Arize exporters.
-- **LiteLLM Proxy & Enterprise AI Gateways:** Sit between developer harnesses and upstream model providers to enforce centralized per-key/per-team spend caps, track exact model pricing tables in one place, and automatically reject requests with HTTP 400/429 once a budget ceiling is hit, so even a buggy client harness cannot overspend.
+- **Claude Code:** Native OTel (`CLAUDE_CODE_ENABLE_TELEMETRY=1`), interactive `/cost`, and CI `--max-budget-usd` / `--max-turns`.
+- **Gemini CLI:** Native OTel traces/metrics to local collectors or Google Cloud Monitoring covering latency, cached/thinking tokens, and tool rates.
+- **OpenAI Agents SDK & Codex CLI:** Propagates trace contexts across handoffs/subagents with structured `cached_tokens` / `reasoning_tokens` usage and OTel/Langfuse/Arize exporters.
+- **LiteLLM Proxy & Enterprise Gateways:** Centralized per-key/team spend caps and versioned pricing tables rejecting overspend with HTTP 400/429.
 
 ### Observability Backend Ecosystem
 
-Because modern harnesses emit standard **OpenTelemetry (OTLP)** spans, you are rarely locked into a single monitoring tool. Teams typically wire their collector to one of these backends depending on workflow:
-
 | Tool / Platform | Primary Strength | Typical Fit |
 | :--- | :--- | :--- |
-| **OpenTelemetry Collector (OTLP)** | Vendor-neutral instrumentation & routing layer; fans out traces/metrics to any backend without changing harness code. | Universal foundation for every production harness. |
-| **Langfuse** | Open-source, self-hostable LLM observability with nested agent traces, token/cost dashboards, prompt-version linking, and trace-to-eval scoring. | Teams wanting open-source control plus LLM-specific trace inspection. |
-| **LangSmith** | Deep multi-turn trajectory viewer, latency/cost attribution, and tight feedback loops from production traces into evaluation datasets. | Teams running complex multi-step agent graphs and iterative dataset curation. |
-| **Datadog LLM Observability** | Correlates LLM spans directly with backend microservices, Kubernetes pods, DB queries, and alerting rules in one pane. | Enterprises already standardized on Datadog APM and infrastructure monitoring. |
-| **OpenObserve / Grafana Tempo** | High-volume, cost-efficient open-source storage for raw OTLP traces, logs, and Prometheus metrics at scale. | Infrastructure-heavy teams storing millions of raw agent spans cheaply. |
+| **OpenTelemetry Collector (OTLP)** | Vendor-neutral instrumentation & routing layer fanning out to any backend. | Universal foundation for every production harness. |
+| **Langfuse** | Open-source, self-hostable LLM observability with nested traces, cost dashboards, prompt versioning, and eval scoring. | Teams wanting open-source control + LLM trace inspection. |
+| **LangSmith** | Deep multi-turn trajectory viewer, cost/latency attribution, and trace-to-dataset feedback loops. | Teams iterating on complex multi-step agent graphs. |
+| **Datadog LLM Observability** | Correlates LLM spans with microservices, K8s pods, DB queries, and APM alerts. | Enterprises standardized on Datadog APM. |
+| **OpenObserve / Grafana Tempo** | Cost-efficient open-source storage for high-volume raw OTLP traces, logs, and Prometheus metrics. | Infrastructure teams storing millions of raw spans cheaply. |
 
 ---
 
 ## 6. Common Pitfalls & Failure Modes
 
-1. **Double-counting cached or reasoning tokens across providers:**
-   *What happens:* You apply Anthropic's exclusive-input math to OpenAI's inclusive `prompt_tokens` field, charging cached tokens *twice* (once at `1.0x` and again at `0.1x`).
-   *Fix:* Always normalize raw provider usage into an explicit, mutually exclusive `NormalizedUsage` struct inside each provider adapter, with unit tests for Anthropic, OpenAI, and Gemini payloads.
-2. **Stale hardcoded model pricing tables:**
-   *What happens:* A vendor cuts prices by 50% or introduces a long-context (`> 200k`) surcharge, and your harness reports phantom costs for six months.
-   *Fix:* Load pricing tables from a versioned JSON config file (updatable independently of binary releases) and log **raw token buckets** alongside computed USD cost so finance/analytics can always recompute historical spend cleanly.
-3. **Unbounded subagent budgets:**
-   *What happens:* You enforce a \$1.00 cap on the main agent, which spawns 8 subagents that each spend \$0.80; blowing past your cap by 7x.
-   *Fix:* Pass a **thread-safe shared `BudgetLedger`** reference down to every subagent and check it atomically before every LLM call.
-4. **Blocking the agent loop on synchronous telemetry HTTP exports:**
-   *What happens:* Your OTel collector goes down or has 3-second latency, and suddenly every single tool call in the user's CLI hangs waiting to flush spans!
-   *Fix:* Always use OpenTelemetry's **BatchSpanProcessor** on a background thread/task with short timeouts and drop-on-full ring buffers. **Telemetry must never crash or slow down the agent.**
-5. **High-cardinality labels exploding metric storage:**
-   *What happens:* You attach `session_id` or `file_path` as a **metric label** (dimension) in Prometheus/OTel metrics. Within a week, millions of unique label combinations crash your metrics server.
-   *Fix:* Put high-cardinality IDs (`session_id`, `file_path`, `tool_call_id`) on **Traces/Spans and Logs**, never on Metrics! Keep metric labels low-cardinality (`model`, `provider`, `tool_name`, `status`).
+| Pitfall | Failure Mode | Fix |
+| :--- | :--- | :--- |
+| **Double-counting inclusive tokens** | Applying Anthropic's exclusive sum to OpenAI's inclusive `prompt_tokens` bills cached tokens twice. | Normalize every provider into mutually exclusive `NormalizedUsage` with adapter unit tests. |
+| **Hardcoded model pricing** | Vendor price cuts or `>200k` surcharges cause months of phantom cost reports. | Load versioned pricing JSON independently and always log raw token buckets alongside USD. |
+| **Unbounded subagent budgets** | 8 subagents each spend \$0.80, blowing a \$1.00 parent cap by 7×. | Share one thread-safe `SharedBudgetLedger` down the entire agent tree. |
+| **Sync OTel HTTP blocking loop** | Slow/down collector stalls every CLI tool call for 3 seconds. | Use async `BatchSpanProcessor` with short timeouts and drop-on-full buffers. |
+| **High-cardinality metric labels** | Putting `session_id` or `file_path` on Prometheus metrics crashes metric storage. | Keep high-cardinality IDs on **Spans/Logs**; keep Metric labels low-cardinality (`model`, `provider`, `tool_name`, `status`). |
 
 ---
 
 ## 7. Build It Yourself: Mini-Lab
 
-Let's build a clean, zero-fluff **OTel-Aligned Cost & Budget Engine** in Python (~120 lines). It normalizes both OpenAI-style (inclusive) and Anthropic-style (exclusive) token usage, computes accurate multi-bucket USD cost (including long-context surcharges), records OTel GenAI span attributes, and enforces a thread-safe shared budget across parent agents and subagents with an 80% soft warning and 100% hard kill switch.
+This Python cost & budget engine normalizes Anthropic (exclusive) and OpenAI (inclusive) usage, calculates multi-bucket USD cost (including `> 200k` multipliers), maps standard OTel `gen_ai.*` span attributes, and enforces an atomic shared parent/subagent budget with an 80% nudge and 100% kill switch.
 
 ```python
 from __future__ import annotations
@@ -271,18 +165,17 @@ from typing import Any, Iterator
 
 @dataclass(frozen=True)
 class ModelPricing:
-    """USD per 1,000,000 tokens."""
     input_per_m: float
     cache_write_per_m: float
     cache_read_per_m: float
-    output_per_m: float           # Applies to visible + reasoning tokens
+    output_per_m: float  # Visible + reasoning tokens
     long_context_threshold: int = 200_000
-    long_context_multiplier: float = 1.0  # e.g., 2.0 for models with >200k tier
+    long_context_multiplier: float = 1.0
 
 
 @dataclass(frozen=True)
 class NormalizedUsage:
-    """Mutually exclusive token buckets—safe to sum without double-counting."""
+    """Mutually exclusive token buckets safe to sum without double-counting."""
     uncached_input: int
     cache_write_input: int
     cache_read_input: int
@@ -302,11 +195,7 @@ class NormalizedUsage:
         return (self.cache_read_input / self.total_input) if self.total_input else 0.0
 
     def to_otel_attributes(self) -> dict[str, int]:
-        """Map directly to OpenTelemetry GenAI Semantic Conventions."""
-        attrs = {
-            "gen_ai.usage.input_tokens": self.total_input,
-            "gen_ai.usage.output_tokens": self.total_output,
-        }
+        attrs = {"gen_ai.usage.input_tokens": self.total_input, "gen_ai.usage.output_tokens": self.total_output}
         if self.cache_read_input > 0:
             attrs["gen_ai.usage.cache_read.input_tokens"] = self.cache_read_input
         if self.cache_write_input > 0:
@@ -317,49 +206,27 @@ class NormalizedUsage:
 
 
 def normalize_anthropic_usage(raw: dict[str, Any]) -> NormalizedUsage:
-    """
-    Anthropic `input_tokens` is EXCLUSIVE of cache read/creation tokens.
-    Anthropic does not emit a separate `reasoning_tokens` usage field; extended-thinking
-    output tokens are already folded into `output_tokens` at the same output rate.
-    """
-    uncached = int(raw.get("input_tokens", 0))
-    cache_write = int(raw.get("cache_creation_input_tokens", 0))
-    cache_read = int(raw.get("cache_read_input_tokens", 0))
-    total_out = int(raw.get("output_tokens", 0))
+    """Anthropic input_tokens is EXCLUSIVE of cache read/write; output folds in thinking."""
     return NormalizedUsage(
-        uncached_input=uncached,
-        cache_write_input=cache_write,
-        cache_read_input=cache_read,
-        visible_output=total_out,
+        uncached_input=int(raw.get("input_tokens", 0)),
+        cache_write_input=int(raw.get("cache_creation_input_tokens", 0)),
+        cache_read_input=int(raw.get("cache_read_input_tokens", 0)),
+        visible_output=int(raw.get("output_tokens", 0)),
         reasoning_output=0,
     )
 
 
 def normalize_openai_usage(raw: dict[str, Any]) -> NormalizedUsage:
-    """OpenAI `input_tokens` is INCLUSIVE of cached tokens; output includes reasoning."""
+    """OpenAI input_tokens is INCLUSIVE of cached tokens; output includes reasoning."""
     total_in = int(raw.get("input_tokens", raw.get("prompt_tokens", 0)))
-    cache_read = int(
-        raw.get("input_tokens_details", {}).get("cached_tokens", 0)
-    )
+    cache_read = int(raw.get("input_tokens_details", {}).get("cached_tokens", 0))
     total_out = int(raw.get("output_tokens", raw.get("completion_tokens", 0)))
-    reasoning = int(
-        raw.get("output_tokens_details", {}).get("reasoning_tokens", 0)
-    )
-    return NormalizedUsage(
-        uncached_input=max(0, total_in - cache_read),
-        cache_write_input=0,  # OpenAI prompt cache writes are not billed extra
-        cache_read_input=cache_read,
-        visible_output=max(0, total_out - reasoning),
-        reasoning_output=reasoning,
-    )
+    reasoning = int(raw.get("output_tokens_details", {}).get("reasoning_tokens", 0))
+    return NormalizedUsage(max(0, total_in - cache_read), 0, cache_read, max(0, total_out - reasoning), reasoning)
 
 
 def calculate_cost_usd(usage: NormalizedUsage, pricing: ModelPricing) -> float:
-    mult = (
-        pricing.long_context_multiplier
-        if usage.total_input > pricing.long_context_threshold
-        else 1.0
-    )
+    mult = pricing.long_context_multiplier if usage.total_input > pricing.long_context_threshold else 1.0
     cost = (
         usage.uncached_input * pricing.input_per_m * mult
         + usage.cache_write_input * pricing.cache_write_per_m * mult
@@ -370,67 +237,41 @@ def calculate_cost_usd(usage: NormalizedUsage, pricing: ModelPricing) -> float:
 
 
 class BudgetExceededError(RuntimeError):
-    """Raised by the kill switch when session + subagent spend hits the hard cap."""
+    """Raised when shared parent + subagent spend hits the hard cap."""
 
 
 class SharedBudgetLedger:
-    """Thread-safe spend tracker shared across a parent agent and all subagents."""
-
     def __init__(self, max_cost_usd: float, soft_warn_ratio: float = 0.80) -> None:
-        self.max_cost_usd = max_cost_usd
-        self.soft_warn_ratio = soft_warn_ratio
+        self.max_cost_usd, self.soft_warn_ratio = max_cost_usd, soft_warn_ratio
         self._lock = threading.Lock()
-        self.spent_usd = 0.0
-        self.soft_warning_emitted = False
-        self.call_count = 0
+        self.spent_usd, self.soft_warning_emitted, self.call_count = 0.0, False, 0
 
     def check_preflight(self, estimated_min_usd: float = 0.0) -> None:
         with self._lock:
             if self.spent_usd + estimated_min_usd >= self.max_cost_usd:
-                raise BudgetExceededError(
-                    f"Hard budget cap reached: ${self.spent_usd:.4f} / ${self.max_cost_usd:.4f}"
-                )
+                raise BudgetExceededError(f"Hard budget cap reached: ${self.spent_usd:.4f} / ${self.max_cost_usd:.4f}")
 
     def record_spend(self, cost_usd: float) -> str | None:
-        """Record actual spend; returns an optional soft-warning nudge for the LLM."""
         with self._lock:
             self.spent_usd += cost_usd
             self.call_count += 1
             if self.spent_usd >= self.max_cost_usd:
-                raise BudgetExceededError(
-                    f"Hard budget cap reached: ${self.spent_usd:.4f} / ${self.max_cost_usd:.4f}"
-                )
-            if (
-                not self.soft_warning_emitted
-                and self.spent_usd >= self.max_cost_usd * self.soft_warn_ratio
-            ):
+                raise BudgetExceededError(f"Hard budget cap reached: ${self.spent_usd:.4f} / ${self.max_cost_usd:.4f}")
+            if not self.soft_warning_emitted and self.spent_usd >= self.max_cost_usd * self.soft_warn_ratio:
                 self.soft_warning_emitted = True
                 pct = int((self.spent_usd / self.max_cost_usd) * 100)
-                return (
-                    f"[Budget Notice: {pct}% of session budget (${self.spent_usd:.3f} / "
-                    f"${self.max_cost_usd:.2f}) spent. Wrap up verification and avoid "
-                    f"broad new exploration.]"
-                )
+                return f"[Budget Notice: {pct}% of budget (${self.spent_usd:.3f}/${self.max_cost_usd:.2f}) spent. Wrap up verification.]"
             return None
 
 
 @contextmanager
-def trace_llm_span(
-    provider: str, model: str, ledger: SharedBudgetLedger, pricing: ModelPricing
-) -> Iterator[dict[str, Any]]:
-    """Lightweight OTel-shaped span wrapper enforcing pre-flight & post-flight budgets."""
+def trace_llm_span(provider: str, model: str, ledger: SharedBudgetLedger, pricing: ModelPricing) -> Iterator[dict[str, Any]]:
     ledger.check_preflight()
     start = time.perf_counter()
     span: dict[str, Any] = {
         "name": f"chat {model}",
-        "attributes": {
-            "gen_ai.operation.name": "chat",
-            "gen_ai.provider.name": provider,
-            "gen_ai.request.model": model,
-        },
-        "usage": None,
-        "ttft_s": None,
-        "budget_nudge": None,
+        "attributes": {"gen_ai.operation.name": "chat", "gen_ai.provider.name": provider, "gen_ai.request.model": model},
+        "usage": None, "ttft_s": None, "budget_nudge": None,
     }
     try:
         yield span
@@ -445,20 +286,15 @@ def trace_llm_span(
             span["budget_nudge"] = ledger.record_spend(cost)
 ```
 
-Notice how cleanly every piece connects:
-1. Before calling the API, `ledger.check_preflight()` stops overspending immediately.
-2. When the LLM call finishes, the caller sets `span["usage"] = normalize_anthropic_usage(resp.usage)` (or `normalize_openai_usage`).
-3. The `finally` block records standard OpenTelemetry `gen_ai.*` attributes, computes exact multi-bucket USD cost, updates the shared parent/subagent ledger, and either triggers a graceful 80% wrap-up nudge or trips the 100% hard kill switch.
-
 ---
 
 ## 8. Key Takeaways & Quick Self-Check
 
-- **Model agents as nested Trace → Span trees:** Nest `invoke_agent` → `turn` → `chat <model>` / `execute_tool <name>` / child `invoke_agent`, and always separate human approval wait time from tool execution time.
-- **Follow OpenTelemetry GenAI Semantic Conventions:** Use standard `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.tool.name`, and `gen_ai.usage.*` attributes so your harness plugs straight into any observability backend.
-- **Measure what moves the needle:** Prioritize P50/P95 TTFT, latency breakdown (LLM vs. tool vs. human), prompt cache hit ratio, tool failure rate, and **cost/tokens per resolved task**.
-- **Normalize provider token counts before doing math:** Never confuse inclusive (`OpenAI`) vs. exclusive (`Anthropic`) input token reporting, and always account for cache writes, cache reads, and reasoning tokens (billed as output).
-- **Enforce shared hierarchical kill switches:** Share one atomic budget ledger across parent agents and subagents, warn softly at 80% for graceful wrap-up, and hard-abort at 100%.
+- **Model agents as nested Trace → Span trees:** Nest `invoke_agent` → `turn` → `chat` / `execute_tool` / child `invoke_agent`, separating `human.approval_wait` from tool time.
+- **Adopt OpenTelemetry GenAI conventions (`gen_ai.*`):** Keeps instrumentation vendor-neutral across Langfuse, LangSmith, Datadog, Tempo, and OpenObserve.
+- **Measure what moves the needle:** P50/P95 TTFT, latency breakdown, prompt cache hit ratio, tool failure rate, and **cost/tokens per resolved task**.
+- **Normalize provider token counts first:** Distinguish inclusive (OpenAI/Gemini) vs. exclusive (Anthropic) input fields and bill reasoning tokens at output rates.
+- **Enforce shared hierarchical kill switches:** One atomic ledger across parent and subagents, soft warning at 80%, hard abort at 100%.
 
 ### Quick Self-Check
 

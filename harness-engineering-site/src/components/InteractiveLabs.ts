@@ -791,6 +791,7 @@ function mountPassKLab(container: HTMLElement, lab: LabDefinition): () => void {
         <div>
           <span class="badge badge-teal">Interactive Lab · ${lab.badge}</span>
           <h3 class="lab-title">${lab.title}</h3>
+          <p class="lab-intro">Drag the sliders to compare <strong>pass@k</strong> (succeeding at least once in <code>k</code> tries) against <strong>pass^k</strong> (succeeding all <code>k</code> times in a row). Watch how sharply consistency drops on multi-trial runs.</p>
         </div>
       </div>
       <div class="lab-grid-2">
@@ -834,6 +835,12 @@ function mountPassKLab(container: HTMLElement, lab: LabDefinition): () => void {
 
     const passAtK = 1 - Math.pow(1 - p, k);
     const passAllK = Math.pow(p, k);
+    const readiness =
+      passAllK >= 0.85
+        ? 'Production-grade consistency for autonomous pipelines.'
+        : passAllK >= 0.45
+          ? 'Strong for interactive coding; pair with verification and retries in CI.'
+          : 'Great with a human reviewing attempts, but too flaky for unguarded autonomous runs.';
 
     readoutEl.innerHTML = `
       <p style="margin:0 0 8px;font-size:14px;">
@@ -843,7 +850,7 @@ function mountPassKLab(container: HTMLElement, lab: LabDefinition): () => void {
         <strong style="color:var(--accent)">pass^${k}</strong> (ALL ${k} succeed): <strong>${(passAllK * 100).toFixed(1)}%</strong>
       </p>
       <p style="margin:0;font-size:12.5px;color:var(--ink-secondary);">
-        Notice how a ${pInput.value}% agent looks ${(passAtK * 100).toFixed(1)}% capable on pass@${k} yet passes ${k}/${k} times only ${(passAllK * 100).toFixed(1)}% of the time!
+        A ${pInput.value}% agent looks ${(passAtK * 100).toFixed(1)}% capable on pass@${k} yet passes ${k}/${k} times only ${(passAllK * 100).toFixed(1)}% of the time. <strong>Verdict:</strong> ${readiness}
       </p>
     `;
 
@@ -857,6 +864,8 @@ function mountPassKLab(container: HTMLElement, lab: LabDefinition): () => void {
       ptsAll.push(`${x.toFixed(1)},${yAll.toFixed(1)}`);
     }
     const selX = 36 + ((k - 1) / 9) * 484;
+    const selYAt = 146 - passAtK * 124;
+    const selYAll = 146 - passAllK * 124;
 
     svgEl.innerHTML = `
       <line x1="36" y1="22" x2="520" y2="22" stroke="var(--border)" stroke-dasharray="3 4" />
@@ -868,6 +877,8 @@ function mountPassKLab(container: HTMLElement, lab: LabDefinition): () => void {
       <text x="18" y="150" fill="var(--ink-muted)" font-size="10">0%</text>
       <polyline fill="none" stroke="var(--teal)" stroke-width="3" points="${ptsAt.join(' ')}" />
       <polyline fill="none" stroke="var(--accent)" stroke-width="3" points="${ptsAll.join(' ')}" />
+      <circle cx="${selX.toFixed(1)}" cy="${selYAt.toFixed(1)}" r="4.5" fill="var(--teal)" />
+      <circle cx="${selX.toFixed(1)}" cy="${selYAll.toFixed(1)}" r="4.5" fill="var(--accent)" />
       <text x="36" y="164" fill="var(--ink-muted)" font-size="10">k=1</text>
       <text x="502" y="164" fill="var(--ink-muted)" font-size="10">k=10</text>
     `;
