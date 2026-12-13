@@ -375,54 +375,56 @@ function mountPromptCacheLab(container: HTMLElement, lab: LabDefinition): () => 
         <div>
           <span class="badge badge-teal">Interactive Lab · ${lab.badge}</span>
           <h3 class="lab-title">${lab.title}</h3>
+          <p class="lab-intro">Prompt caching matches strictly from left to right (<code>tools</code> → <code>system</code> → <code>messages</code>). Toggle any harness bug below to see how one changed token turns every block to its right crimson.</p>
         </div>
       </div>
       <div class="lab-grid-2">
         <div class="lab-pane">
           <div class="lab-pane-title">Toggle Common Harness Bugs</div>
           <label style="display:flex;gap:8px;align-items:center;margin-bottom:10px;font-size:13.5px;cursor:pointer;">
-            <input type="checkbox" id="pc-clock" />
-            <span>Inject live timestamp (<code>Date.now()</code>) at top of System Prompt</span>
+            <input type="checkbox" id="pc-shuffle" />
+            <span>Shuffle MCP tool ordering on every turn (mutates Block 1)</span>
           </label>
           <label style="display:flex;gap:8px;align-items:center;margin-bottom:10px;font-size:13.5px;cursor:pointer;">
-            <input type="checkbox" id="pc-shuffle" />
-            <span>Randomize MCP tool definition ordering on every turn</span>
+            <input type="checkbox" id="pc-clock" />
+            <span>Inject live timestamp (<code>datetime.now()</code>) in System Prompt (mutates Block 2)</span>
           </label>
           <label style="display:flex;gap:8px;align-items:center;font-size:13.5px;cursor:pointer;">
             <input type="checkbox" id="pc-mutate" />
-            <span>Edit earlier conversation messages in-place (instead of append-only)</span>
+            <span>Edit earlier conversation messages in place (mutates Block 4)</span>
           </label>
         </div>
         <div class="lab-pane">
-          <div class="lab-pane-title">5-Turn Session Cache Impact</div>
+          <div class="lab-pane-title">Turn 5 Cache Impact (vs. Cached Baseline)</div>
           <div id="pc-summary"></div>
         </div>
       </div>
       <div class="lab-pane" style="margin-top:14px;">
-        <div class="lab-pane-title">Prefix Blocks Sent on Turn 5 (Green = Cache Hit · Red = Recomputed)</div>
+        <div class="lab-pane-title">Prefix Blocks Sent on Turn 5 (Left to Right · Green = Cache Hit · Red = Recomputed)</div>
         <div class="token-strip" id="pc-strip"></div>
       </div>
     </div>
   `;
 
-  const clockEl = container.querySelector<HTMLInputElement>('#pc-clock')!;
   const shuffleEl = container.querySelector<HTMLInputElement>('#pc-shuffle')!;
+  const clockEl = container.querySelector<HTMLInputElement>('#pc-clock')!;
   const mutateEl = container.querySelector<HTMLInputElement>('#pc-mutate')!;
   const stripEl = container.querySelector('#pc-strip')!;
   const summaryEl = container.querySelector('#pc-summary')!;
 
   const render = () => {
-    const clockBroken = clockEl.checked;
     const shuffleBroken = shuffleEl.checked;
+    const clockBroken = clockEl.checked;
     const mutateBroken = mutateEl.checked;
 
+    // Evaluation order matches provider prefix caching: Tools -> System -> Repo Rules -> History -> New Tail
     const blocks = [
-      { name: 'System Prompt (4k)', tokens: 4000, hit: !clockBroken },
-      { name: 'Tool Schemas (8k)', tokens: 8000, hit: !clockBroken && !shuffleBroken },
-      { name: 'Repo Rules AGENTS.md (3k)', tokens: 3000, hit: !clockBroken && !shuffleBroken },
-      { name: 'Turns 1–3 History (24k)', tokens: 24000, hit: !clockBroken && !shuffleBroken && !mutateBroken },
-      { name: 'Turn 4 Output (3k)', tokens: 3000, hit: !clockBroken && !shuffleBroken && !mutateBroken },
-      { name: 'New Turn 5 Input (1.5k)', tokens: 1500, hit: false },
+      { name: '1. Tool Schemas (8k)', tokens: 8000, hit: !shuffleBroken },
+      { name: '2. System Prompt (4k)', tokens: 4000, hit: !shuffleBroken && !clockBroken },
+      { name: '3. AGENTS.md (3k)', tokens: 3000, hit: !shuffleBroken && !clockBroken },
+      { name: '4. Turns 1–3 History (24k)', tokens: 24000, hit: !shuffleBroken && !clockBroken && !mutateBroken },
+      { name: '5. Turn 4 Output (3k)', tokens: 3000, hit: !shuffleBroken && !clockBroken && !mutateBroken },
+      { name: '6. New Turn 5 Input (1.5k)', tokens: 1500, hit: false },
     ];
 
     let cachedTokens = 0;
@@ -434,9 +436,18 @@ function mountPromptCacheLab(container: HTMLElement, lab: LabDefinition): () => 
 
     const total = cachedTokens + uncachedTokens;
     const hitPct = Math.round((cachedTokens / total) * 100);
-    // Example pricing: $3/M input, $0.30/M cached read
+    // Representative pricing: $3/M uncached input, $0.30/M cached read
     const turnCostCents = ((uncachedTokens * 3 + cachedTokens * 0.3) / 1_000_000) * 100;
     const ttftMs = Math.round(320 + uncachedTokens * 0.045);
+
+    let verdict = 'Healthy prefix: 97% of Turn 5 reads directly from warm KV cache (only the 1.5k new tail computes).';
+    if (shuffleBroken) {
+      verdict = 'Total cache bust: shuffling Tool Schemas at Block 1 invalidates the system prompt and all history after it.';
+    } else if (clockBroken) {
+      verdict = 'System-level bust: Tool Schemas still hit, but the live clock in Block 2 forces recomputing AGENTS.md and all history.';
+    } else if (mutateBroken) {
+      verdict = 'History bust: static prefix (Tools + System + AGENTS.md) hits, but editing Turn 1–3 invalidates the rest of history.';
+    }
 
     stripEl.innerHTML = blocks
       .map(
@@ -447,28 +458,29 @@ function mountPromptCacheLab(container: HTMLElement, lab: LabDefinition): () => 
 
     summaryEl.innerHTML = `
       <p style="margin:0 0 6px;font-size:14px;">Cache Hit Ratio: <strong style="color:${hitPct >= 75 ? 'var(--success)' : 'var(--danger)'}">${hitPct}%</strong> (${cachedTokens.toLocaleString()} / ${total.toLocaleString()} tokens)</p>
-      <p style="margin:0 0 6px;font-size:13.5px;">Turn 5 Input Cost: <strong>$${(turnCostCents / 100).toFixed(4)}</strong></p>
-      <p style="margin:0;font-size:13.5px;">Estimated Time-To-First-Token: <strong>~${ttftMs} ms</strong></p>
+      <p style="margin:0 0 6px;font-size:13.5px;">Turn 5 Input Cost: <strong>$${(turnCostCents / 100).toFixed(4)}</strong> · Est. TTFT: <strong>~${ttftMs} ms</strong></p>
+      <p style="margin:6px 0 0;font-size:12.5px;color:var(--ink-secondary);">${verdict}</p>
     `;
   };
 
-  clockEl.addEventListener('change', render);
   shuffleEl.addEventListener('change', render);
+  clockEl.addEventListener('change', render);
   mutateEl.addEventListener('change', render);
   render();
   return () => {};
 }
 
 /* ==========================================================================
-   Lab 3: Context Window Tank & Compaction Simulator (Chapters 09 & 10)
+   Lab 3: Context Window Tank & Compaction Simulator (Chapter 10)
    ========================================================================== */
 function mountContextCompactionLab(container: HTMLElement, lab: LabDefinition): () => void {
   const MAX_TOKENS = 200_000;
   const SYSTEM_FIXED = 16_000;
   const OUTPUT_RESERVE = 24_000;
+  const AVAILABLE_INPUT = MAX_TOKENS - OUTPUT_RESERVE;
   let toolOutputTokens = 28_000;
   let convoTokens = 14_000;
-  let note = 'Working desk is healthy. Model recall is sharp.';
+  let note = 'Working desk is healthy. Click "+ Read File" or "+ Verbose Test Log" to watch tool outputs fill the tank.';
 
   container.innerHTML = `
     <div class="lab-card" id="lab-${lab.id}">
@@ -476,6 +488,7 @@ function mountContextCompactionLab(container: HTMLElement, lab: LabDefinition): 
         <div>
           <span class="badge badge-teal">Interactive Lab · ${lab.badge}</span>
           <h3 class="lab-title">${lab.title}</h3>
+          <p class="lab-intro">Add file reads and noisy test logs until the 200k tank enters the warning or red zone, then compare <strong>Micro-Compact</strong> (deterministic stub clearing) against <strong>Full LLM Summarize</strong>.</p>
         </div>
         <div class="lab-controls">
           <button type="button" class="btn-ghost btn-sm" data-act="read">+ Read File (18k)</button>
@@ -486,6 +499,12 @@ function mountContextCompactionLab(container: HTMLElement, lab: LabDefinition): 
         </div>
       </div>
       <div class="tank-bar" id="ctx-tank" role="img" aria-label="Context window allocation bar"></div>
+      <div style="display:flex;flex-wrap:wrap;gap:12px;margin:8px 0 10px;font-size:12px;color:var(--ink-secondary);">
+        <span style="display:inline-flex;align-items:center;gap:5px;"><span style="width:10px;height:10px;border-radius:2px;background:var(--teal);display:inline-block;"></span>System + Tools</span>
+        <span style="display:inline-flex;align-items:center;gap:5px;"><span style="width:10px;height:10px;border-radius:2px;background:var(--mod-3);display:inline-block;"></span>Reasoning</span>
+        <span style="display:inline-flex;align-items:center;gap:5px;"><span style="width:10px;height:10px;border-radius:2px;background:var(--accent);display:inline-block;"></span>Raw Tool Outputs</span>
+        <span style="display:inline-flex;align-items:center;gap:5px;"><span style="width:10px;height:10px;border-radius:2px;background:var(--border-strong);display:inline-block;"></span>Reserved Output + Thinking</span>
+      </div>
       <div id="ctx-stats" style="font-size:13.5px;"></div>
     </div>
   `;
@@ -495,35 +514,40 @@ function mountContextCompactionLab(container: HTMLElement, lab: LabDefinition): 
 
   const render = () => {
     const used = SYSTEM_FIXED + toolOutputTokens + convoTokens;
-    const availableInput = MAX_TOKENS - OUTPUT_RESERVE;
-    const pct = Math.min(100, Math.round((used / availableInput) * 100));
+    const pct = Math.min(100, Math.round((used / AVAILABLE_INPUT) * 100));
 
-    let zone = 'Safe Zone';
+    let zone = 'Green: Safe Zone (Preserve Cache)';
     let zoneColor = 'var(--success)';
-    if (pct >= 88) {
-      zone = 'Hard Compaction Trigger!';
+    if (used >= AVAILABLE_INPUT) {
+      zone = 'Red: Overflow! Compact Now or API Rejects (400)';
+      zoneColor = 'var(--danger)';
+    } else if (pct >= 85) {
+      zone = 'Red: Hard Compaction Trigger (>= 85%)';
       zoneColor = 'var(--danger)';
     } else if (pct >= 68) {
-      zone = 'Context Rot Warning Zone';
+      zone = 'Yellow/Orange: Context Rot Warning Zone';
       zoneColor = 'var(--warning)';
     }
 
-    const sysW = (SYSTEM_FIXED / MAX_TOKENS) * 100;
-    const convW = (convoTokens / MAX_TOKENS) * 100;
-    const toolW = (toolOutputTokens / MAX_TOKENS) * 100;
     const resW = (OUTPUT_RESERVE / MAX_TOKENS) * 100;
+    const inputAreaMaxW = 100 - resW;
+    const scale = used > AVAILABLE_INPUT ? AVAILABLE_INPUT / used : 1;
+    const sysW = ((SYSTEM_FIXED * scale) / MAX_TOKENS) * 100;
+    const convW = ((convoTokens * scale) / MAX_TOKENS) * 100;
+    const toolW = ((toolOutputTokens * scale) / MAX_TOKENS) * 100;
+    const freeW = Math.max(0, inputAreaMaxW - sysW - convW - toolW);
 
     tankEl.innerHTML = `
       <div class="tank-seg" style="width:${sysW}%;background:var(--teal);" title="System & Tools"></div>
       <div class="tank-seg" style="width:${convW}%;background:var(--mod-3);" title="Conversation Reasoning"></div>
       <div class="tank-seg" style="width:${toolW}%;background:var(--accent);" title="Raw Tool Outputs"></div>
-      <div class="tank-seg" style="width:max(0%, ${100 - sysW - convW - toolW - resW}%);background:transparent;"></div>
+      <div class="tank-seg" style="width:${freeW}%;background:transparent;"></div>
       <div class="tank-seg" style="width:${resW}%;background:var(--border-strong);" title="Reserved Output & Thinking"></div>
     `;
 
     statsEl.innerHTML = `
       <p style="margin:0 0 6px;">
-        Used: <strong>${used.toLocaleString()}</strong> / ${availableInput.toLocaleString()} usable input tokens (<strong>${pct}%</strong>)
+        Used: <strong>${used.toLocaleString()}</strong> / ${AVAILABLE_INPUT.toLocaleString()} usable input tokens (<strong>${pct}%</strong>)
         · <span style="font-weight:700;color:${zoneColor}">${zone}</span>
       </p>
       <p style="margin:0;color:var(--ink-secondary);">
@@ -536,34 +560,34 @@ function mountContextCompactionLab(container: HTMLElement, lab: LabDefinition): 
   container.querySelector('[data-act="read"]')!.addEventListener('click', () => {
     toolOutputTokens = Math.min(130_000, toolOutputTokens + 15_000);
     convoTokens = Math.min(40_000, convoTokens + 3_000);
-    note = 'Added 18k tokens from a large file read. Notice raw tool outputs dominate the window.';
+    note = 'Added 18k tokens from a file read. Notice raw tool outputs quickly dominate the context window.';
     render();
   });
 
   container.querySelector('[data-act="test"]')!.addEventListener('click', () => {
     toolOutputTokens = Math.min(130_000, toolOutputTokens + 32_000);
     convoTokens = Math.min(40_000, convoTokens + 3_000);
-    note = 'Verbose test output flooded the window! Artifact offloading (Ch. 11) prevents this before it enters history.';
+    note = 'Verbose test log flooded the window! Artifact offloading (Ch. 11) catches this at the front door.';
     render();
   });
 
   container.querySelector('[data-act="micro"]')!.addEventListener('click', () => {
     toolOutputTokens = Math.max(4_000, Math.round(toolOutputTokens * 0.2));
-    note = 'Micro-compaction cleared stale tool outputs while keeping recent turns and tool_use/tool_result pairs valid.';
+    note = 'Tier 1 Micro-Compaction cleared stale tool outputs into restorable stubs with zero extra LLM calls.';
     render();
   });
 
   container.querySelector('[data-act="full"]')!.addEventListener('click', () => {
     toolOutputTokens = 4_000;
     convoTokens = 8_000;
-    note = 'Full LLM summarization condensed earlier turns into a structured checkpoint (Goal, Files, Decisions, Next Steps).';
+    note = 'Tier 2 Full Summarization condensed older turns into a structured 6-section handoff with strong hysteresis.';
     render();
   });
 
   container.querySelector('[data-act="reset"]')!.addEventListener('click', () => {
     toolOutputTokens = 28_000;
     convoTokens = 14_000;
-    note = 'Working desk is healthy. Model recall is sharp.';
+    note = 'Working desk is healthy. Click "+ Read File" or "+ Verbose Test Log" to watch tool outputs fill the tank.';
     render();
   });
 

@@ -46,7 +46,7 @@ Here is how raw network bytes move from the LLM API to your UI and agent loop:
 ```mermaid
 flowchart TD
     Server["LLM API Server (HTTP 200, Content-Type: text/event-stream)"]
-    Decoder["1. Byte Decoder + Line / SSE Frame Parser\nTextDecoder(stream: true) handles split UTF-8;\nbuffers until blank line -> emits { event, data }"]
+    Decoder["1. Byte Decoder + Line / SSE Frame Parser\nIncremental UTF-8 decoder handles split bytes;\nbuffers until blank line -> emits { event, data }"]
     subgraph Demux["2. Block Demultiplexer & Accumulator (State per block index)"]
         direction LR
         Think["Thinking Buffer\n(text + signature)"]
@@ -55,7 +55,7 @@ flowchart TD
     end
     OutThink["UI: Thinking Pane"]
     OutText["UI: Markdown Stream"]
-    OutTool["Wait for block_stop -> JSON.parse(buf)\n-> Tool Dispatcher"]
+    OutTool["Wait for block_stop -> json.loads(buf)\n-> Tool Dispatcher"]
 
     Server -->|"Raw TCP byte chunks"| Decoder
     Decoder -->|"Parsed SSE JSON payloads"| Demux
@@ -93,7 +93,7 @@ data: {"type":"message_stop"}
 
 Two wire-level rules matter most in practice:
 1. **TCP chunks do not align with SSE events.** One socket read can contain half a JSON line or three events stuck together. Keep a rolling buffer, normalize `\r\n` to `\n`, ignore keepalive comments starting with `:`, and split only on `\n\n`.
-2. **Multi-byte UTF-8 characters can split across chunks.** A 3–4 byte emoji or non-ASCII character sliced across two packets turns into garbled `?` symbols if decoded chunk-by-chunk. Always use a stateful streaming decoder (`TextDecoder("utf-8")` with `{ stream: true }` in JS/TS, or an incremental UTF-8 decoder in Python).
+2. **Multi-byte UTF-8 characters can split across chunks.** A 3–4 byte emoji or non-ASCII character sliced across two packets turns into garbled `?` symbols if decoded chunk-by-chunk (`chunk.decode("utf-8")`). Always use an incremental UTF-8 decoder (`codecs.getincrementaldecoder("utf-8")()` in Python).
 
 #### How the Three Major Providers Map the Same Stream Lifecycle
 
@@ -114,13 +114,13 @@ During streaming, tool arguments arrive as raw partial JSON strings across multi
 index=1 start: tool_use (id="toolu_01P9", name="edit_file")
 index=1 delta: "{\"pa"
 index=1 delta: "th\": \"src/auth.py\", \"line\": 42}"
-index=1 stop:  now safe to JSON.parse() -> {"path": "src/auth.py", "line": 42}
+index=1 stop:  now safe to json.loads() -> {"path": "src/auth.py", "line": 42}
 ```
 
 Follow three strict rules:
-1. **Buffer per block `index` (or `item_id`), never one global string.** A model can emit multiple tool calls in a single turn (Chapter 04); keying a map `buffers[index]` keeps Tool A's fragments isolated from Tool B's.
-2. **Only `JSON.parse()` for execution after the block closes *and* the turn wasn't truncated.** Never run a tool from partial JSON. For UX during huge file writes, show a simple byte counter (`"Writing src/auth.py... 1.4 KB"`) or a read-only preview, never execute early.
-3. **Default empty buffers to `{}`.** Zero-argument tools (like `get_git_status()`) often emit zero argument deltas. Calling `JSON.parse("")` throws; treat `buf.trim() === ""` as `{}`.
+1. **Buffer per block `index` (or `item_id`), never one global string.** A model can emit multiple tool calls in a single turn (Chapter 04); keying a dict `buffers[index]` keeps Tool A's fragments isolated from Tool B's.
+2. **Only `json.loads()` for execution after the block closes *and* the turn wasn't truncated.** Never run a tool from partial JSON. For UX during huge file writes, show a simple byte counter (`"Writing src/auth.py... 1.4 KB"`) or a read-only preview, never execute early.
+3. **Default empty buffers to `{}`.** Zero-argument tools (like `get_git_status()`) often emit zero argument deltas. Calling `json.loads("")` raises `JSONDecodeError`; treat `not buf.strip()` as `{}`.
 
 ---
 
@@ -145,17 +145,17 @@ Because HTTP headers (`200 OK`) are sent *before* generation begins, failures ca
 
 | Failure Mode | What Actually Happens | Required Harness Defense |
 | :--- | :--- | :--- |
-| **Inline SSE `error` in `200 OK`** | Server hits overload 4s into generation; cannot change HTTP status, so it sends `event: error` mid-stream. | Inspect `event === "error"` / `payload.type === "error"` / `response.failed` and pass to retry logic (Ch. 05). |
-| **Silent Mid-Stream Disconnect (EOF)** | TCP drops cleanly before `message_stop` / `response.completed`; iterator ends with no exception. | Track `receivedTerminalEvent` (set `true` only on explicit completion event). If `false` at EOF, treat as retryable network failure, never `end_turn`. |
-| **Mid-Tool `max_tokens` Truncation** | Token cap cuts off JSON mid-argument (some APIs may still fire item-done before `response.incomplete`). | Wrap `JSON.parse()` in `try/catch` *and* verify final `stop_reason` before dispatching any tool. |
-| **Malformed Proxy Frames** | Corporate proxies or local servers inject HTML error pages or broken JSON into the stream. | Guard `JSON.parse(frame.data)` per frame, log raw bytes to debug logs, and emit a typed `stream_error`. |
-| **UI Backpressure** | Fast models (150+ tok/s) outpace synchronous terminal Markdown redraws, spiking CPU and lagging `Ctrl+C`. | Use pull-based async iteration (`for await`) and coalesce UI redraws to a steady **16–33ms** (~30–60 FPS) cadence (Ch. 34). |
+| **Inline SSE `error` in `200 OK`** | Server hits overload 4s into generation; cannot change HTTP status, so it sends `event: error` mid-stream. | Inspect `event == "error"` / `payload["type"] == "error"` / `response.failed` and pass to retry logic (Ch. 05). |
+| **Silent Mid-Stream Disconnect (EOF)** | TCP drops cleanly before `message_stop` / `response.completed`; stream ends with no exception. | Track `saw_stop` (set `True` only on explicit completion event). If `False` at EOF, treat as retryable network failure, never `end_turn`. |
+| **Mid-Tool `max_tokens` Truncation** | Token cap cuts off JSON mid-argument (some APIs may still fire item-done before `response.incomplete`). | Wrap `json.loads()` in `try/except` *and* verify final `stop_reason` before dispatching any tool. |
+| **Malformed Proxy Frames** | Corporate proxies or local servers inject HTML error pages or broken JSON into the stream. | Guard `json.loads(frame.data)` per frame, log raw bytes to debug logs, and emit a typed `stream_error`. |
+| **UI Backpressure** | Fast models (150+ tok/s) outpace synchronous terminal Markdown redraws, spiking CPU and lagging `Ctrl+C`. | Use pull-based async iteration (`async for`) and coalesce UI redraws to a steady **16–33ms** (~30–60 FPS) cadence (Ch. 34). |
 
 ---
 
 ## 5. How Real Harnesses Do It
 
-- **Claude Code:** Parses Anthropic SSE into an internal event bus separating thinking, prose, and tool inputs, preserves cryptographic thinking signatures verbatim across tool turns, shows live spinners while JSON streams, and wires `Escape` directly to `AbortController`.
+- **Claude Code:** Parses Anthropic SSE into an internal event bus separating thinking, prose, and tool inputs, preserves cryptographic thinking signatures verbatim across tool turns, shows live spinners while JSON streams, and wires `Escape` directly to stream cancellation.
 - **OpenAI Codex CLI:** Consumes OpenAI Responses SSE inside its Rust core and pushes typed `Event` enums across an async channel to the TUI, decoupling network parsing from frame-throttled terminal rendering.
 - **Gemini CLI:** Wraps streaming inside a core `Turn` generator emitting normalized `Content`, `Thought`, `ToolCallRequest`, `Error`, and `Finished` events while preserving `thoughtSignature` and retrying premature stream closes.
 - **OpenCode:** Normalizes streams from Anthropic, OpenAI, Gemini, and local providers into one unified part stream (`text`, `reasoning`, `tool-call`) and coalesces rapid deltas before rendering.
@@ -166,7 +166,7 @@ Because HTTP headers (`200 OK`) are sent *before* generation begins, failures ca
 
 | Pitfall | Fix |
 | :--- | :--- |
-| Decoding each TCP chunk independently (`.toString("utf8")`) | Use a stateful streaming UTF-8 decoder (`TextDecoder` with `{ stream: true }`). |
+| Decoding each TCP chunk independently (`chunk.decode("utf-8")`) | Use a stateful incremental UTF-8 decoder (`codecs.getincrementaldecoder("utf-8")()`). |
 | Assuming 1 TCP chunk = 1 SSE event | Buffer decoded text and split only on `\n\n`. |
 | Concatenating tool JSON into one global string | Map buffers per block `index` / `item_id` and default `""` to `{}`. |
 | Stripping or mutating thinking signatures | Store thinking blocks + provider signatures untouched in assistant history. |
@@ -177,134 +177,147 @@ Because HTTP headers (`200 OK`) are sent *before* generation begins, failures ca
 
 ## 7. Build It Yourself: Mini-Lab
 
-Below is a compact, dependency-free **TypeScript** streaming parser implementing both layers: UTF-8/chunk-safe SSE framing (`parseSseFrames`) and block-indexed demultiplexing with signature preservation, empty-arg handling, inline error detection, and premature-EOF checks (`parseAnthropicStream`).
+Below is a compact, dependency-free **Python (`asyncio`)** streaming parser implementing both layers: UTF-8/chunk-safe SSE framing (`parse_sse_frames`) and block-indexed demultiplexing with signature preservation, empty-arg handling, inline error detection, and premature-EOF checks (`parse_anthropic_stream`).
 
-```typescript
-export type ToolCall = { id: string; name: string; input: Record<string, unknown> };
+```python
+import asyncio
+import codecs
+import json
+from dataclasses import dataclass
+from typing import Any, AsyncIterator
 
-export type HarnessStreamEvent =
-  | { type: "thinking_delta"; text: string }
-  | { type: "text_delta"; text: string }
-  | { type: "tool_start"; id: string; name: string }
-  | { type: "turn_complete"; stopReason: string; assistantBlocks: unknown[]; toolCalls: ToolCall[] }
-  | { type: "stream_error"; message: string; retryable: boolean };
 
-/** Layer 1: Raw TCP byte stream -> SSE frames (UTF-8 & chunk-boundary safe). */
-async function* parseSseFrames(body: ReadableStream<Uint8Array>, signal?: AbortSignal) {
-  const reader = body.getReader();
-  const decoder = new TextDecoder("utf-8"); // Stateful decoder prevents split UTF-8 bugs
-  let buf = "";
+@dataclass(frozen=True)
+class SseFrame:
+    event: str
+    data: str
 
-  try {
-    while (!signal?.aborted) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf = (buf + decoder.decode(value, { stream: true })).replace(/\r\n/g, "\n");
 
-      let cut: number;
-      while ((cut = buf.indexOf("\n\n")) !== -1) {
-        const raw = buf.slice(0, cut);
-        buf = buf.slice(cut + 2);
-        let event = "message";
-        const dataLines: string[] = [];
-        for (const line of raw.split("\n")) {
-          if (!line || line.startsWith(":")) continue; // Ignore blank / keepalive comments
-          if (line.startsWith("event:")) event = line.slice(6).trim();
-          else if (line.startsWith("data:")) dataLines.push(line.slice(5).replace(/^ /, ""));
-        }
-        if (dataLines.length) yield { event, data: dataLines.join("\n") };
-      }
-    }
-    decoder.decode(); // Flush decoder state on clean end
-  } finally {
-    reader.releaseLock();
-  }
-}
+async def parse_sse_frames(
+    byte_stream: AsyncIterator[bytes],
+    cancel_event: asyncio.Event | None = None,
+) -> AsyncIterator[SseFrame]:
+    """Layer 1: Raw TCP byte stream -> SSE frames (UTF-8 & chunk-boundary safe)."""
+    decoder = codecs.getincrementaldecoder("utf-8")()  # Stateful decoder prevents split UTF-8 bugs
+    buf = ""
 
-/** Layer 2: SSE frames -> separated UI channels + API-ready assistant blocks. */
-export async function* parseAnthropicStream(
-  body: ReadableStream<Uint8Array>,
-  signal?: AbortSignal,
-): AsyncGenerator<HarnessStreamEvent> {
-  const blocks = new Map<number, any>();
-  const finished: unknown[] = [];
-  const toolCalls: ToolCall[] = [];
-  let stopReason = "unknown";
-  let sawStop = false;
+    async for chunk in byte_stream:
+        if cancel_event and cancel_event.is_set():
+            return
+        buf = (buf + decoder.decode(chunk, final=False)).replace("\r\n", "\n")
 
-  for await (const frame of parseSseFrames(body, signal)) {
-    if (frame.event === "ping") continue;
-    let msg: any;
-    try {
-      msg = JSON.parse(frame.data);
-    } catch {
-      yield { type: "stream_error", message: "Malformed SSE JSON frame", retryable: true };
-      return;
-    }
+        while "\n\n" in buf:
+            raw, buf = buf.split("\n\n", 1)
+            event = "message"
+            data_lines: list[str] = []
+            for line in raw.split("\n"):
+                if not line or line.startswith(":"):
+                    continue  # Ignore blank lines and keepalive comments
+                if line.startswith("event:"):
+                    event = line[6:].strip()
+                elif line.startswith("data:"):
+                    val = line[5:]
+                    data_lines.append(val[1:] if val.startswith(" ") else val)
+            if data_lines:
+                yield SseFrame(event=event, data="\n".join(data_lines))
 
-    if (frame.event === "error" || msg.type === "error") {
-      const retryable = ["overloaded_error", "rate_limit_error"].includes(msg.error?.type);
-      yield { type: "stream_error", message: msg.error?.message ?? "Mid-stream error", retryable };
-      return;
-    }
+    decoder.decode(b"", final=True)  # Flush decoder state on clean end
 
-    if (msg.type === "content_block_start") {
-      const cb = msg.content_block;
-      blocks.set(msg.index, {
-        type: cb.type, id: cb.id, name: cb.name,
-        text: cb.text ?? cb.thinking ?? "", json: "",
-        sig: cb.signature ?? "", data: cb.data,
-      });
-      if (cb.type === "tool_use") yield { type: "tool_start", id: cb.id, name: cb.name };
-    } else if (msg.type === "content_block_delta") {
-      const b = blocks.get(msg.index);
-      const d = msg.delta;
-      if (!b) continue;
-      if (d.type === "text_delta") { b.text += d.text; yield { type: "text_delta", text: d.text }; }
-      else if (d.type === "thinking_delta") { b.text += d.thinking; yield { type: "thinking_delta", text: d.thinking }; }
-      else if (d.type === "signature_delta") { b.sig += d.signature; } // Preserve verbatim
-      else if (d.type === "input_json_delta") { b.json += d.partial_json; }
-    } else if (msg.type === "content_block_stop") {
-      const b = blocks.get(msg.index);
-      blocks.delete(msg.index);
-      if (!b) continue;
-      if (b.type === "text") finished.push({ type: "text", text: b.text });
-      else if (b.type === "thinking") finished.push({ type: "thinking", thinking: b.text, signature: b.sig });
-      else if (b.type === "redacted_thinking") finished.push({ type: "redacted_thinking", data: b.data });
-      else if (b.type === "tool_use") {
-        try {
-          const input = b.json.trim() ? JSON.parse(b.json) : {}; // Default empty args to {}
-          finished.push({ type: "tool_use", id: b.id, name: b.name, input });
-          toolCalls.push({ id: b.id, name: b.name, input });
-        } catch {
-          yield { type: "stream_error", message: `Truncated JSON for '${b.name}'`, retryable: false };
-          return;
-        }
-      }
-    } else if (msg.type === "message_delta" && msg.delta?.stop_reason) {
-      stopReason = msg.delta.stop_reason;
-    } else if (msg.type === "message_stop") {
-      sawStop = true;
-    }
-  }
 
-  if (signal?.aborted) return;
-  if (!sawStop) {
-    yield { type: "stream_error", message: "Premature EOF before message_stop", retryable: true };
-    return;
-  }
-  // Dispatch toolCalls only after verifying stopReason (e.g. "tool_use", not "max_tokens")
-  yield { type: "turn_complete", stopReason, assistantBlocks: finished, toolCalls };
-}
+async def parse_anthropic_stream(
+    byte_stream: AsyncIterator[bytes],
+    cancel_event: asyncio.Event | None = None,
+) -> AsyncIterator[dict[str, Any]]:
+    """Layer 2: SSE frames -> separated UI channels + API-ready assistant blocks."""
+    blocks: dict[int, dict[str, Any]] = {}
+    finished: list[dict[str, Any]] = []
+    tool_calls: list[dict[str, Any]] = []
+    stop_reason = "unknown"
+    saw_stop = False
+
+    async for frame in parse_sse_frames(byte_stream, cancel_event):
+        if frame.event == "ping":
+            continue
+        try:
+            msg = json.loads(frame.data)
+        except json.JSONDecodeError:
+            yield {"type": "stream_error", "message": "Malformed SSE JSON frame", "retryable": True}
+            return
+
+        if frame.event == "error" or msg.get("type") == "error":
+            err = msg.get("error", {})
+            retryable = err.get("type") in {"overloaded_error", "rate_limit_error"}
+            yield {"type": "stream_error", "message": err.get("message", "Mid-stream error"), "retryable": retryable}
+            return
+
+        mtype = msg.get("type")
+        if mtype == "content_block_start":
+            cb = msg["content_block"]
+            blocks[msg["index"]] = {
+                "type": cb["type"], "id": cb.get("id"), "name": cb.get("name"),
+                "text": cb.get("text") or cb.get("thinking") or "",
+                "json": "", "sig": cb.get("signature", ""), "data": cb.get("data"),
+            }
+            if cb["type"] == "tool_use":
+                yield {"type": "tool_start", "id": cb["id"], "name": cb["name"]}
+
+        elif mtype == "content_block_delta":
+            b = blocks.get(msg["index"])
+            d = msg.get("delta", {})
+            if not b:
+                continue
+            dtype = d.get("type")
+            if dtype == "text_delta":
+                b["text"] += d["text"]
+                yield {"type": "text_delta", "text": d["text"]}
+            elif dtype == "thinking_delta":
+                b["text"] += d["thinking"]
+                yield {"type": "thinking_delta", "text": d["thinking"]}
+            elif dtype == "signature_delta":
+                b["sig"] += d["signature"]  # Preserve verbatim
+            elif dtype == "input_json_delta":
+                b["json"] += d["partial_json"]
+
+        elif mtype == "content_block_stop":
+            b = blocks.pop(msg["index"], None)
+            if not b:
+                continue
+            if b["type"] == "text":
+                finished.append({"type": "text", "text": b["text"]})
+            elif b["type"] == "thinking":
+                finished.append({"type": "thinking", "thinking": b["text"], "signature": b["sig"]})
+            elif b["type"] == "redacted_thinking":
+                finished.append({"type": "redacted_thinking", "data": b["data"]})
+            elif b["type"] == "tool_use":
+                try:
+                    parsed = json.loads(b["json"]) if b["json"].strip() else {}  # Empty args -> {}
+                except json.JSONDecodeError:
+                    yield {"type": "stream_error", "message": f"Truncated JSON for '{b['name']}'", "retryable": False}
+                    return
+                finished.append({"type": "tool_use", "id": b["id"], "name": b["name"], "input": parsed})
+                tool_calls.append({"id": b["id"], "name": b["name"], "input": parsed})
+
+        elif mtype == "message_delta" and msg.get("delta", {}).get("stop_reason"):
+            stop_reason = msg["delta"]["stop_reason"]
+        elif mtype == "message_stop":
+            saw_stop = True
+
+    if cancel_event and cancel_event.is_set():
+        return
+    if not saw_stop:
+        yield {"type": "stream_error", "message": "Premature EOF before message_stop", "retryable": True}
+        return
+    # Dispatch tool_calls only after verifying stop_reason (e.g. "tool_use", not "max_tokens")
+    yield {"type": "turn_complete", "stop_reason": stop_reason, "assistant_blocks": finished, "tool_calls": tool_calls}
 ```
 
 ---
 
 ## 8. Key Takeaways & Quick Self-Check
 
-- **Streaming fixes perceived latency, timeouts, and cancellation**: cutting wait time from total generation time down to TTFT and letting users abort bad runs early.
-- **Respect wire boundaries:** Buffer TCP chunks until `\n\n` and always use a stateful UTF-8 streaming decoder.
-- **Accumulate tool JSON per block `index`:** Parse only after the block closes (defaulting `""` to `{}`) and guard `JSON.parse()` against `max_tokens` truncation.
+- **Streaming fixes perceived latency, timeouts, and cancellation:** Cutting wait time from total generation time down to TTFT and letting users abort bad runs early.
+- **Respect wire boundaries:** Buffer TCP chunks until `\n\n` and always use an incremental UTF-8 decoder.
+- **Accumulate tool JSON per block `index`:** Parse only after the block closes (defaulting `""` to `{}`) and guard `json.loads()` against `max_tokens` truncation.
 - **Preserve thinking blocks and signatures verbatim:** Route thinking, prose, and tool calls to separate UI surfaces, but keep reasoning signatures untouched in saved history.
 - **Catch silent failures and backpressure:** Check inline SSE `error` events inside `200 OK`, require a terminal event before trusting EOF, and throttle UI redraws to 16–33ms.
 
@@ -316,10 +329,10 @@ export async function* parseAnthropicStream(
 In Server-Sent Events (SSE), the HTTP status line and headers are sent immediately when the stream opens, before the model finishes generating tokens. If the backend hits an overload or internal failure mid-generation, it cannot retroactively change the HTTP status code; instead, it emits an inline SSE <code>error</code> event or drops the TCP connection before sending the terminal event.
 </details>
 
-**2. A model calls two tools in parallel during a single streamed turn. What bug happens if you accumulate `input_json_delta` fragments into a single `let toolJson = ""` variable?**
+**2. A model calls two tools in parallel during a single streamed turn. What bug happens if you accumulate `input_json_delta` fragments into a single `tool_json = ""` variable?**
 <details>
 <summary>Show Answer</summary>
-If deltas or lifecycles for the two tool calls overlap or aren't reset cleanly per block index, fragments from Tool 1 and Tool 2 concatenate into invalid JSON like <code>{"path":"a.py"}{"path":"b.py"}</code>, causing <code>JSON.parse()</code> to throw. Always key your argument buffers by block <code>index</code> (or <code>item_id</code>).
+If deltas or lifecycles for the two tool calls overlap or aren't reset cleanly per block index, fragments from Tool 1 and Tool 2 concatenate into invalid JSON like <code>{"path":"a.py"}{"path":"b.py"}</code>, causing <code>json.loads()</code> to fail. Always key your argument buffers by block <code>index</code> (or <code>item_id</code>).
 </details>
 
 **3. Why must you keep `signature` (Anthropic) or `thoughtSignature` (Gemini) untouched when storing streamed thinking blocks in conversation history?**
