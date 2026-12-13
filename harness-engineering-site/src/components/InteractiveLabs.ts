@@ -705,8 +705,9 @@ function mountSandboxLab(container: HTMLElement, lab: LabDefinition): () => void
    Lab 5: Subagent Context Isolation Visualizer (Chapter 26)
    ========================================================================== */
 function mountSubagentLab(container: HTMLElement, lab: LabDefinition): () => void {
+  const subsystems = ['billing/', 'auth/', 'webhooks/'];
   let step = 0;
-  const maxStep = 3;
+  const maxStep = subsystems.length;
 
   container.innerHTML = `
     <div class="lab-card" id="lab-${lab.id}">
@@ -714,6 +715,7 @@ function mountSubagentLab(container: HTMLElement, lab: LabDefinition): () => voi
         <div>
           <span class="badge badge-teal">Interactive Lab · ${lab.badge}</span>
           <h3 class="lab-title">${lab.title}</h3>
+          <p class="lab-intro">Click <strong>Explore Next Subsystem (+1)</strong> to compare auditing <code>billing/</code>, <code>auth/</code>, and <code>webhooks/</code> inside one crowded context window versus delegating each sweep to an isolated read-only subagent.</p>
         </div>
         <div class="lab-controls">
           <button type="button" class="btn-ghost btn-sm" id="sa-explore">Explore Next Subsystem (+1)</button>
@@ -721,26 +723,31 @@ function mountSubagentLab(container: HTMLElement, lab: LabDefinition): () => voi
         </div>
       </div>
       <div class="lab-grid-2" id="sa-grid"></div>
+      <p id="sa-takeaway" style="margin:12px 0 0;font-size:13px;color:var(--ink-secondary);"></p>
     </div>
   `;
 
   const gridEl = container.querySelector('#sa-grid')!;
+  const takeawayEl = container.querySelector('#sa-takeaway')!;
 
   const render = () => {
     const inlineTokens = 14 + step * 52;
     const inlinePct = Math.min(100, Math.round((inlineTokens / 200) * 100));
     const delegatedTokens = 14 + step * 4;
     const delegatedPct = Math.round((delegatedTokens / 200) * 100);
+    const inspected = step === 0 ? 'None yet' : subsystems.slice(0, step).join(', ');
+    const saved = inlineTokens - delegatedTokens;
+    const totalSubagentSpend = step * 52;
 
     gridEl.innerHTML = `
       <div class="lab-pane">
-        <div class="lab-pane-title">Inline Single Agent (${step}/3 subsystems read)</div>
+        <div class="lab-pane-title">Inline Single Agent (${step}/${maxStep}: ${inspected})</div>
         <div class="tank-bar">
           <div class="tank-seg" style="width:${inlinePct}%;background:${inlinePct > 70 ? 'var(--danger)' : 'var(--accent)'};"></div>
         </div>
         <p style="margin:0;font-size:13.5px;">
           Parent Context: <strong>${inlineTokens}k / 200k tokens (${inlinePct}%)</strong><br/>
-          <span style="color:var(--ink-secondary)">Every grep output and dead-end file read stays inside the parent's working desk.</span>
+          <span style="color:var(--ink-secondary)">Every dead-end grep and raw file read piles onto the parent's desk and gets re-read on every future turn.</span>
         </p>
       </div>
       <div class="lab-pane">
@@ -750,10 +757,15 @@ function mountSubagentLab(container: HTMLElement, lab: LabDefinition): () => voi
         </div>
         <p style="margin:0;font-size:13.5px;">
           Parent Context: <strong>${delegatedTokens}k / 200k tokens (${delegatedPct}%)</strong><br/>
-          <span style="color:var(--ink-secondary)">Each subagent burns ~52k tokens in its own private context and returns a crisp 4k summary.</span>
+          <span style="color:var(--ink-secondary)">Each read-only subagent absorbs ~52k noisy tokens on a cheap fast model and returns a crisp 4k citation memo.</span>
         </p>
       </div>
     `;
+
+    takeawayEl.innerHTML =
+      step === 0
+        ? 'Both setups start with the exact same <strong>14k</strong> baseline (system prompt, tool schemas, and user request). Click <strong>Explore Next Subsystem (+1)</strong> to watch divergence.'
+        : `<strong>Parent context saved:</strong> ${saved}k tokens (${Math.round((saved / inlineTokens) * 100)}% leaner). <strong>Economics trade-off:</strong> isolated subagents still spent ~${totalSubagentSpend}k total tokens on a cheaper fast model, so delegate broad noisy sweeps, not 1-file lookups.`;
   };
 
   container.querySelector('#sa-explore')!.addEventListener('click', () => {

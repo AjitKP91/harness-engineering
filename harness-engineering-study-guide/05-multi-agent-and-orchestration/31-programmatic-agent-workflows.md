@@ -1,55 +1,35 @@
-> **Module 5: Multi-Agent & Orchestration** | Prerequisites: Chapters 04, 26–30 | Reading Time: ~22 min
+> **Module 5: Multi-Agent & Orchestration** | Prerequisites: Chapters 04, 26–30 | Reading Time: ~12 min
 >
 > [← 30. Planning Mode & Task Tracking](./30-planning-mode-and-task-tracking.md) | [Table of Contents](../README.md) | [32. Lifecycle Hooks & Interceptors →](../06-extensibility-and-interfaces/32-lifecycle-hooks-and-interceptors.md)
 
 # 31. Programmatic Agent Workflows
 
-So far in Module 5, we have mostly let an **LLM decide what happens next**: spawning subagents, claiming tasks from a shared board, or stepping through a checklist. That open-ended autonomy is magical when you do not know the path ahead.
-
-Now flip the picture around. Suppose you need to:
-- Migrate **60 React class components** to functional hooks and verify every single one compiles and passes tests.
-- Run **4 specialized code-review lenses** (security, performance, error handling, API compatibility) across every pull request and combine the findings into one deduplicated report.
-- Triage **25 failing nightly tests**, diagnose each root cause in isolation, propose minimal patches, and output a structured JSON summary for your CI dashboard.
-
-If you hand 60 files to a single free-form agent loop and say *"Please migrate all 60 one by one,"* it will forget file #34, lose patience around file #41, run out of context around file #48, and produce slightly different output formats for every file.
-
-In cases like these, the answer is **not** a smarter prompt or a bigger swarm: it is **Programmatic Agent Workflows**: using ordinary, rock-solid **deterministic code** (Python, TypeScript, or a workflow engine) to drive the loops, branching, parallelism, and retries, while calling **targeted LLM agents** only for the judgment steps in between.
+Open-ended autonomous loops shine when the path ahead is unknown. Yet when you need to migrate **60 React components**, run **4 specialized PR review lenses**, or triage **25 failing nightly tests**, a free-form loop forgets file #34, runs out of context by file #48, and varies its output schema. **Programmatic agent workflows** put deterministic code in charge of loops, concurrency, schemas, and retries while invoking targeted LLMs strictly for judgment.
 
 ---
 
 ## 1. The Simple Idea: A Modern Factory Assembly Line
 
-Think about how a modern car factory works.
+A car factory does not tell one genius mechanic to wander a warehouse assembling 60 frames from memory. A **deterministic conveyor belt** guarantees every frame passes through Scan, Fit, Build, Laser Inspection, and Final Assembly in exact order with zero skipped units, while human specialists step in only where nuance and judgment matter.
 
-Does the factory hire one genius mechanic and say, *"Walk around this warehouse, find 60 car frames, figure out what order to paint and wire them, and try not to forget any bolts"*? Of course not!
-
-Instead, the factory uses a **deterministic conveyor belt** (programmatic code) paired with **skilled specialists** (LLM agents) stationed at exact points along the line:
-- The conveyor belt guarantees that **every single car** passes through Station 1 (Scan), Station 2 (Design/Fit), Station 3 (Build), Station 4 (Automated Laser Inspection), and Station 5 (Final Assembly), in the exact right order, with zero skipped units.
-- Deterministic machines handle deterministic work (laser measurements, torque wrenches, stamping metal).
-- Specialists step in only where **judgment and nuance** are required (custom wiring edge cases, diagnosing an unusual vibration, writing a clear inspection report).
-
-**Programmatic agent workflows** bring that exact discipline to AI harness engineering: **code owns the skeleton (control flow, concurrency, schemas, retries); LLMs own the judgment (reasoning, synthesis, code generation).**
+In harness engineering: **code owns the skeleton (control flow, concurrency, schemas, retries); LLMs own the judgment (reasoning, synthesis, code generation).**
 
 ---
 
 ## 2. Why This Matters in a Real Agent Harness
 
-Every time you let an LLM make a control-flow decision that ordinary code could have made, you trade a **100% deterministic `for` loop** for a **95% reliable probabilistic guess**.
-
-Compound that across 30 steps: $0.95^{30} \approx 0.21$. A 95%-per-step probabilistic loop has less than a 1-in-4 chance of completing all 30 steps cleanly without skipping, duplicating, or drifting!
-
-Moving the orchestration skeleton into programmatic code delivers five massive production wins:
-1. **Zero skipped items:** A Python `for` loop or parallel `map` over 60 files literally cannot forget file #34.
-2. **Dramatically lower token cost:** You never carry 59 previous files' diffs in the context window while migrating file #60. Each unit runs in a tiny, crisp context.
-3. **Bounded concurrency & rate-limit safety:** An explicit semaphore (`max_concurrency=5`) keeps throughput high without slamming into API `429 Too Many Requests` walls.
-4. **Machine-checkable contracts:** Every stage returns validated structured JSON (e.g., a Pydantic model or TypeScript Zod schema), so downstream stages never choke on chatty markdown prose.
-5. **Debuggability & resumability:** You can log inputs/outputs at every stage boundary, unit-test the orchestration logic with mock agents, and resume from stage 3 if stage 4 hits a transient outage.
+Replacing a 100% deterministic `for` loop with a 95%-reliable LLM decision across 30 steps yields $0.95^{30} \approx 0.21$ (<1-in-4 chance of finishing without skipping or drifting!). Programmatic orchestration delivers five production wins:
+1. **Zero skipped items:** A `for` loop or parallel `map` over 60 files cannot forget file #34.
+2. **Lower token cost:** File #60 runs in a clean context without carrying diffs from files 1–59.
+3. **Bounded concurrency:** Semaphores (`max_concurrency=5`) prevent API `429` storms.
+4. **Machine-checkable contracts:** Validated JSON (Pydantic/Zod) eliminates fragile markdown parsing.
+5. **Debuggability & resumability:** Log stage inputs/outputs, unit-test orchestration with mocks, and resume from checkpoints after outages.
 
 ---
 
 ## 3. The Big Picture
 
-Here is a canonical **Staged Fan-Out / Fan-In Programmatic Workflow**: combining deterministic discovery, bounded parallel agent workers, deterministic verification, and structured aggregation:
+A canonical **Staged Fan-Out / Fan-In Workflow** restricts LLMs strictly to targeted patch generation and final summary synthesis:
 
 ```mermaid
 flowchart LR
@@ -75,59 +55,33 @@ flowchart LR
     Synth --> Out["Final Report + Artifact"]
 ```
 
-Look closely at where the LLM actually runs: **only** inside the narrow patch-generation loop of each worker and the final human-readable summary. Discovery, sharding, concurrency limiting, schema validation, linting, testing, and partial-failure accounting are all 100% deterministic code.
-
 ---
 
 ## 4. Deep Dive: Subtopic by Subtopic
 
 ### 4.1 Probabilistic LLM Control Flow vs. Deterministic Code Orchestration
 
-In its widely cited engineering guide *"Building Effective Agents"*, Anthropic drew a crisp line between two architectural families:
-- **Workflows:** Systems where LLMs and tools are orchestrated through **predefined code paths**. You write the `if/else`, loops, and parallelism; the LLM fills in the semantic reasoning inside individual nodes.
-- **Agents:** Systems where the **LLM dynamically directs its own control flow and tool usage** in an open-ended loop based on intermediate observations.
+Anthropic's *"Building Effective Agents"* draws a crisp line between **Workflows** (predefined code paths calling LLMs at specific nodes) and **Agents** (LLMs directing their own loop). Pick the lowest autonomy level that solves the job reliably:
 
-In real harnesses, this is not an all-or-nothing choice: it is a **spectrum** where you pick the lowest level of autonomy that solves the job reliably:
-
-| Level | Control Flow Owned By | Example | Reliability & Cost Predictability | Best When... |
+| Level | Control Flow | Example | Predictability | Best When... |
 | :--- | :--- | :--- | :--- | :--- |
-| **1. Pure Script** | 100% Code | `prettier --write`, codemod via AST | Highest / Cheapest | Rules are completely mechanical (no LLM needed at all!). |
-| **2. Programmatic Workflow** | Code drives stages; LLM runs single calls | Classify PR → 3 parallel review lenses → aggregate | Very High / Predictable | Steps are known in advance, inputs/outputs are structured. |
-| **3. Hybrid Workflow + Agent Nodes** | Code drives macro pipeline; mini-agents handle fuzzy nodes | Code fans out over 20 failing tests; each node runs a 5-turn debugging agent | High / Bounded | Macro structure is known, but each item needs local trial-and-error. |
-| **4. Open-Ended Autonomous Agent** | LLM drives the entire loop | *"Figure out why checkout feels slow in prod and fix it"* | Variable / Hard to cap | Path is genuinely unpredictable and requires creative exploration. |
+| **1. Pure Script** | 100% Code | `prettier`, AST codemod | Highest / Cheapest | Mechanical rules needing no LLM. |
+| **2. Programmatic Workflow** | Code stages + single LLM calls | Classify PR → 3 parallel lenses → aggregate | Very High | Steps & schemas are known upfront. |
+| **3. Hybrid Workflow + Mini-Agents** | Code macro pipeline; mini-agents on fuzzy nodes | Fan out over 20 failing tests; 5-turn debug agent each | High / Bounded | Macro structure is fixed; each item needs local iteration. |
+| **4. Open-Ended Agent** | LLM owns the entire loop | *"Figure out why checkout feels slow in prod"* | Variable | Path is genuinely unpredictable. |
 
-> **Golden Rule of Harness Orchestration:** Never ask an LLM to play traffic cop when a 10-line Python script can direct traffic deterministically. Put mini-agents *inside* deterministic workflow nodes so you get bounded creativity without losing structural reliability.
-
----
+> **Golden Rule:** Never ask an LLM to play traffic cop when a 10-line Python script can direct traffic deterministically.
 
 ### 4.2 Fan-Out / Fan-In Patterns (Map-Reduce Over Code)
 
-**Fan-out / fan-in** (also called **Map-Reduce**, borrowed from distributed data processing) is the single highest-leverage pattern in programmatic agent workflows:
-1. **Split (Deterministic):** Produce an explicit list of independent work items.
-2. **Map / Fan-Out (Parallel Agents):** Run a focused agent (or mini-loop) on each item in its own clean context window, returning a strictly typed result.
-3. **Reduce / Fan-In (Deterministic + Optional LLM Synthesis):** Collect all structured results, deduplicate or rank them, separate successes from failures, and produce one coherent output.
-
-Three real-world coding-harness shapes where Fan-Out / Fan-In dominates:
-
-1. **Same prompt, many targets (Data Parallelism):**
-   - Migrating 40 legacy API handlers from v1 SDK to v2 SDK.
-   - Generating missing unit tests for 25 modules.
-   - Diagnosing 15 independent CI test failures overnight.
-2. **Same target, many lenses (Perspective Parallelism / Sectioning):**
-   - Reviewing one pull request through 4 isolated specialist prompts simultaneously:
-     - *Security reviewer* (injection, authz, secrets)
-     - *Correctness reviewer* (edge cases, race conditions, null handling)
-     - *Performance reviewer* (N+1 queries, allocations, blocking I/O)
-     - *API/Docs reviewer* (breaking changes, migration notes)
-   - Why this beats one giant *"Review this PR for everything"* prompt: each lens stays razor-focused with zero attention dilution, and the reducer merges overlapping comments and drops low-confidence noise.
-3. **Best-of-N / Voting (Consensus):**
-   - Running 3 independent agents (or 3 different models) on a high-stakes bug fix, running the test suite against each candidate patch, and picking the cleanest passing diff.
-
----
+**Split** targets deterministically → **Map** parallel isolated agents returning typed results → **Reduce** (deduplicate, rank, separate passes/failures). Three shapes dominate coding harnesses:
+1. **Data Parallelism (same prompt, many targets):** Migrating 40 legacy API handlers, generating tests for 25 modules, or triaging 15 nightly CI failures.
+2. **Perspective Parallelism / Sectioning (same target, many lenses):** Reviewing one PR through 4 isolated prompts simultaneously (**Security** injection/authz/secrets, **Correctness** edge cases/races/nulls, **Performance** N+1/allocations/blocking I/O, **API/Docs** breaking changes), avoiding attention dilution while a reducer merges overlapping hits.
+3. **Best-of-N / Voting:** Running 3 independent agents (or models) on a high-stakes bug fix, running the test suite on each candidate, and selecting the cleanest passing diff.
 
 ### 4.3 Staged Pipelines (`Research → Design → Implement → Verify → Aggregate`)
 
-Unlike an unbounded chat loop where 40 turns of mixed exploration, half-baked ideas, and compiler errors accumulate in one giant prompt, a **Staged Pipeline** breaks a complex job into clean phases separated by **typed handoff objects** (and fresh contexts):
+Breaking complex work into phases separated by typed handoff objects enforces context hygiene by construction (Stage 3 never sees Stage 1's 18 dead-end files) and wraps Stage 3 ↔ Stage 4 in a bounded deterministic **Evaluator–Optimizer** retry loop (`max_attempts <= 3`):
 
 ```mermaid
 flowchart TD
@@ -142,15 +96,9 @@ flowchart TD
     S4 -->|"passed"| S5
 ```
 
-Notice two critical design details:
-- **Context hygiene by construction:** Stage 3 (Implement) never has to read the 18 dead-end files that Stage 1 (Research) rejected. It receives only the distilled `ChangePlan`.
-- **Bounded self-correction loops:** Stage 3 ↔ Stage 4 is an **Evaluator–Optimizer loop** wrapped in deterministic code (`for attempt in range(1, max_attempts + 1):`). If the compiler or test suite passes on attempt 1, you finish immediately. If it fails, you feed the exact error trace back into Stage 3, and if it still fails after 3 tries, the loop terminates cleanly instead of burning \$20 in an infinite doom loop.
+### 4.4 The Deterministic Sandwich Pattern
 
----
-
-### 4.4 Combining Deterministic Scripts & Tools with Targeted LLM Calls
-
-Beginners often make an agent use expensive LLM reasoning for jobs that a 5-millisecond CLI tool does with 100% accuracy. Experienced harness engineers use the **Deterministic Sandwich Pattern**:
+Wrap tiny, high-leverage LLM calls inside fast deterministic pre-work and post-work:
 
 ```mermaid
 flowchart LR
@@ -160,123 +108,70 @@ flowchart LR
     Pre --> LLM --> Post
 ```
 
-Let's compare token cost and accuracy on a real task: **"Find all deprecated `fetchUser()` calls across a 500-file repo and migrate them to `getUserProfile()`"**:
+Example: migrating deprecated `fetchUser()` calls across 500 files to `getUserProfile()`:
 
-| Step | Naive All-LLM Approach | Deterministic Sandwich Approach |
+| Step | Naive All-LLM | Deterministic Sandwich |
 | :--- | :--- | :--- |
-| **Find call sites** | Agent browses directories & greps across 12 turns (~60k tokens, might miss files) | `ripgrep --json "fetchUser\("` finds 100% of exact file/line hits in 40ms (**0 LLM tokens**) |
-| **Extract local context** | Agent calls `read_file` on whole files (~120k tokens) | Python + Tree-sitter extracts only the enclosing function + imports for each hit (**~15k tokens total**) |
-| **Rewrite semantic call sites** | Single long loop gets tired and inconsistent | Parallel tiny LLM calls transform each function with strict JSON patch output |
-| **Format & verify** | Ask LLM *"please check formatting and types"* | Run `ruff format`, `mypy`, and `pytest` deterministically (**0 LLM tokens**; feed real errors back only on failure) |
+| **Find call sites** | 12 grep turns (~60k tokens, may miss files) | `ripgrep --json "fetchUser\("` finds 100% in 40 ms (**0 tokens**) |
+| **Extract context** | Reads full files (~120k tokens) | Python + Tree-sitter extracts enclosing function + imports (**~15k tokens**) |
+| **Rewrite sites** | Long loop drifts across files | Parallel tiny LLM calls emit strict JSON patches |
+| **Format & verify** | Asks LLM to eyeball style/types | `ruff format`, `mypy`, `pytest` deterministically (**0 tokens**; feed real errors on failure) |
 
-The Deterministic Sandwich often cuts token spend by **80–95%** while simultaneously raising accuracy above what any standalone LLM prompt achieves.
-
----
+Result: **80–95% lower token spend** and higher accuracy.
 
 ### 4.5 Concurrency Limits, Structured Return Contracts & Partial-Failure Handling
 
-Moving from a toy Python script to a production workflow engine requires getting three systems-engineering details right:
-
-#### 1. Concurrency Limits & Rate-Limit Budgeting
-Launching `asyncio.gather(*[run_agent(f) for f in 100_files])` with no limit will instantly trigger provider `429 Rate Limit Exceeded` errors, blow out local CPU/RAM if every worker runs `pytest`, and spike tail latency.
-
-Always wrap fan-out calls with:
-- A **concurrency semaphore** (`asyncio.Semaphore(max_workers)`, typically 4–10 for LLM calls, or 2–4 if each worker runs heavy builds/tests).
-- A **per-item timeout** (`asyncio.wait_for(..., timeout=120)`) so one hung worker never freezes the whole fan-in barrier.
-- **Staggered backoff with jitter** inside the LLM client (Chapter 05 & 39).
-
-#### 2. Structured Return Contracts
-Never let a worker in a programmatic workflow return unstructured English like *"I think there might be a small SQL issue on line 40, also looks mostly okay!"*: your downstream Python code cannot reliably branch on vibes.
-
-Enforce a **typed return contract** using Structured Outputs (`strict: true`, Chapter 03) validated by Pydantic or Zod:
+1. **Concurrency & Rate-Limit Control:** Never fire unbounded `asyncio.gather()` across 100 files. Bound with `asyncio.Semaphore` (4–10 for LLM calls; 2–4 for heavy builds/tests), per-item `asyncio.wait_for(..., timeout=120)`, and jittered backoff (Ch. 05 & 39).
+2. **Structured Return Contracts:** Enforce strict JSON outputs (Ch. 03, Pydantic/Zod) with 1–2 validation-repair retries so Python branches on typed fields instead of vibes:
 
 ```json
 {
-  "target_file": "src/api/orders.py",
-  "status": "migrated",
-  "breaking_change": false,
-  "findings": [
-    {
-      "line": 42,
-      "severity": "high",
-      "category": "sql_injection",
-      "summary": "Raw f-string interpolated into cursor.execute()",
-      "suggested_fix": "Use parameterized query with %s placeholder"
-    }
-  ],
+  "target_file": "src/api/orders.py", "status": "migrated", "breaking_change": false,
+  "findings": [{ "line": 42, "severity": "high", "category": "sql_injection", "summary": "Raw f-string in cursor.execute()", "suggested_fix": "Use parameterized %s placeholder" }],
   "confidence": 0.94
 }
 ```
 
-If a model's output fails schema validation, the workflow node automatically runs a targeted validation-repair retry (up to 1–2 attempts) before marking the item failed.
-
-#### 3. Partial-Failure Handling (Never Throw Away 29 Wins for 1 Failure!)
-In Python, calling `await asyncio.gather(*tasks)` with default settings is a trap: if worker #17 raises an exception, `gather` aborts and throws away the completed results of the other 29 workers!
-
-Production fan-in pipelines treat every worker output as a **Result envelope** (`ok: true, value: T` OR `ok: false, error: str, retryable: bool`):
-- Collect **all** outcomes (`return_exceptions=True` or try/except inside every worker wrapper).
-- Persist each completed item to a checkpoint file (e.g., `results.jsonl`) as soon as it finishes so a rerun skips already-succeeded items (**idempotency**).
-- Apply an explicit **failure policy**:
-  - *Best-effort / threshold policy* (e.g., for PR reviews or batch migrations): succeed if `failed_count / total <= 0.1`, clearly listing the failed items for human follow-up or targeted retry.
-  - *Strict all-or-nothing policy* (e.g., database release gate): abort deployment if *any* critical check fails, while still outputting the full diagnostic table of what passed and what failed.
+3. **Partial-Failure Handling:** Default `asyncio.gather(*tasks)` discards 29 wins if worker #17 throws! Wrap every worker in a typed `ok/error` envelope (or `return_exceptions=True`), stream each completed item to a **JSONL checkpoint** for idempotent reruns, and apply an explicit policy: **best-effort threshold** (e.g., `failed / total <= 0.1` for batch migrations/PR reviews) or **strict all-or-nothing** (release gates outputting full pass/fail diagnostics).
 
 ---
 
 ## 5. How Real Harnesses Do It
 
-- **Anthropic's *"Building Effective Agents"* Patterns:** Codified the five foundational programmatic workflow topologies used across modern harnesses: **Prompt Chaining**, **Routing**, **Parallelization (Sectioning & Voting)**, **Orchestrator–Workers**, and **Evaluator–Optimizer**.
-- **LangGraph (Cyclic State Graphs):** Models workflows as typed state machines where nodes are Python/TypeScript functions (deterministic or LLM-powered) and edges route conditionally, making cyclic loops like `implement → test → fix → test` clean, inspectable, and checkpointable at every node boundary.
-- **Temporal (Durable Execution for Long-Running Workflows):** Used when agent workflows must survive server crashes, container restarts, or multi-day human approvals. Temporal records every completed LLM call and tool result as a durable event history; if the worker process dies at step 47 of 60, Temporal replays steps 1–46 from history (zero duplicate LLM spend!) and resumes cleanly at step 47.
-- **PydanticAI (Type-Safe Code-First Workflows):** Combines standard Python control flow (`async/await`, `for`, `if`) with strict Pydantic output validation, dependency injection, and native integration with durable engines like Temporal; letting engineers write workflows that look like normal, testable Python rather than custom DSLs.
-- **Harness-Native Workflow Runners (e.g., Antigravity's `run_workflow`):** Expose lightweight Python orchestration primitives (`agent`, `parallel`, `pipeline`, `phase`, `call_tool`) directly inside the coding agent harness itself, so an agent can write and execute a 40-line Python script on the fly to fan out over 50 files, validate structured results, and aggregate them without bloating its own conversation context.
+- **Anthropic's *"Building Effective Agents"*:** Standardized the five core workflow topologies: **Prompt Chaining**, **Routing**, **Parallelization (Sectioning & Voting)**, **Orchestrator–Workers**, and **Evaluator–Optimizer**.
+- **LangGraph:** Models cyclic workflows (`implement → test → fix → test`) as typed state graphs checkpointable at every node boundary.
+- **Temporal:** Provides durable execution recording every LLM call and tool result to an event log; crashing at step 47 of 60 replays 1–46 with zero duplicate API spend and resumes cleanly across multi-day human approvals.
+- **PydanticAI:** Combines native Python `async/await` control flow with strict Pydantic output validation, dependency injection, and Temporal integration.
+- **Harness-Native Workflow Runners (e.g., Antigravity `run_workflow`):** Expose lightweight Python primitives (`agent`, `parallel`, `pipeline`, `phase`, `call_tool`) inside the coding agent itself so it can script 50-file fan-outs without bloating its conversation history.
 
 ---
 
 ## 6. Common Pitfalls & Failure Modes
 
-1. **Unbounded Fan-Out (The 429 Thundering Herd):**
-   - *Symptom:* Spawning 80 parallel workers at once causes every request to hit rate limits, retry simultaneously, and take *longer* than running 5 workers sequentially.
-   - *Fix:* Always bound concurrency with a semaphore tuned to your API tier and local CPU cores.
-2. **All-or-Nothing `gather()` Losing Completed Work:**
-   - *Symptom:* Worker #49 times out after 10 minutes, crashing the whole script and discarding 48 finished, paid-for LLM results.
-   - *Fix:* Catch exceptions per worker, wrap outputs in a `WorkerResult` envelope, and stream each completed result to a checkpoint JSONL file as it finishes.
-3. **Free-Text Handoffs Between Pipeline Stages:**
-   - *Symptom:* Stage 1 returns conversational markdown; Stage 2 uses a fragile regex to parse it and silently drops half the findings when the model adds a polite header.
-   - *Fix:* Enforce JSON Schema / Pydantic structured return contracts at every stage boundary.
-4. **Over-Engineering Open-Ended Tasks into Rigid Pipelines:**
-   - *Symptom:* Building a 7-stage hardcoded workflow for debugging a mysterious production outage, where the real root cause doesn't fit any predefined branch.
-   - *Fix:* Match the architecture to the problem; use programmatic workflows when the macro structure is known, and embed open-ended mini-agents (or use a single interactive agent) when the exploration path is genuinely unknown.
-5. **Unbounded Retry Loops Inside Verify Stages:**
-   - *Symptom:* `while not tests_pass:` loops 40 times on an impossible environment error (e.g., missing system binary), burning the entire token budget.
-   - *Fix:* Enforce a small `max_attempts` cap (typically 2–3), distinguish infrastructure errors from code errors, and abort early if the exact same error repeats twice in a row.
+| Pitfall | Failure Mode | Fix |
+| :--- | :--- | :--- |
+| **Unbounded fan-out (429 herd)** | Firing 80 parallel calls triggers rate-limit cascades slower than 5 workers. | Bound with an `asyncio.Semaphore` tuned to API quota and CPU cores. |
+| **All-or-nothing `gather()`** | Worker #49 timing out discards 48 completed, paid-for results. | Catch per-worker exceptions into `WorkerOutcome` envelopes and checkpoint to JSONL incrementally. |
+| **Free-text stage handoffs** | Regex breaks when a model adds a polite header, silently dropping findings. | Require JSON Schema / Pydantic contracts between every stage. |
+| **Over-engineering open-ended work** | Forcing a mysterious prod outage into a rigid 7-stage pipeline fails on unexpected causes. | Reserve rigid workflows for predictable shapes; embed mini-agents or use an interactive agent for exploration. |
+| **Unbounded verify retries** | `while not tests_pass:` loops 40 times on a missing system binary. | Cap retries (`max_attempts = 2–3`), separate infra vs. code errors, and abort on repeated identical errors. |
 
 ---
 
 ## 7. Build It Yourself: Mini-Lab
 
-Let's build a complete, runnable Python `asyncio` **Programmatic Staged Fan-Out / Fan-In Workflow** (~130 lines, standard library only). It demonstrates every core principle from this chapter:
-- **Deterministic discovery** (pre-filtering files before any LLM call)
-- **Bounded concurrency** (`asyncio.Semaphore`) and per-item **timeouts**
-- **Structured return contracts** (`dataclass` schema validation)
-- **Deterministic verification sandwich** with bounded retries (`max_attempts = 2`)
-- **Partial-failure collection** & crash-resumable **JSONL checkpointing**
+This runnable stdlib-only Python workflow demonstrates deterministic discovery, bounded concurrency (`asyncio.Semaphore`), per-item timeouts, a deterministic verification sandwich with bounded retries, partial-failure envelopes, and crash-resumable JSONL checkpointing.
 
 ```python
-"""
-mini_workflow_engine.py — Programmatic Staged Fan-Out / Fan-In Agent Workflow
-with concurrency limits, structured contracts, deterministic verification,
-and partial-failure checkpointing.
-"""
 from __future__ import annotations
 
 import asyncio
 import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Optional
 
 
-# --- 1. Structured Return Contracts ---
 @dataclass(frozen=True)
 class PatchProposal:
     file_path: str
@@ -293,61 +188,37 @@ class WorkerOutcome:
     error: Optional[str] = None
 
 
-# --- 2. Deterministic Discovery & Verification (Zero LLM Tokens!) ---
 def discover_targets(files: dict[str, str], needle: str) -> list[str]:
-    """Deterministic pre-filter: only touch files that actually match."""
     return sorted(path for path, body in files.items() if needle in body)
 
 
 def deterministic_verify(proposal: PatchProposal) -> tuple[bool, str]:
-    """Simulate a compiler / linter / unit-test gate."""
     if "deprecated_call(" in proposal.new_content:
-        return False, "LintError: deprecated_call() still present in file."
+        return False, "LintError: deprecated_call() still present."
     if "SYNTAX_BUG" in proposal.new_content:
         return False, "SyntaxError: invalid token 'SYNTAX_BUG'."
     return True, "ok"
 
 
-# --- 3. Simulated Targeted LLM Node (Replace with real SDK + strict JSON schema) ---
-async def mock_llm_migrate(
-    file_path: str, content: str, prior_error: Optional[str]
-) -> PatchProposal:
-    await asyncio.sleep(0.05)  # simulate API latency
-
+async def mock_llm_migrate(file_path: str, content: str, prior_error: Optional[str]) -> PatchProposal:
+    await asyncio.sleep(0.05)
     if file_path == "src/flaky_timeout.py":
-        await asyncio.sleep(5.0)  # will trigger per-item timeout
-
+        await asyncio.sleep(5.0)
     if file_path == "src/unfixable.py":
         raise RuntimeError("Upstream 503 provider outage")
-
-    # Simulate a realistic retry: attempt 1 introduces a syntax bug; attempt 2 fixes it
     if file_path == "src/needs_retry.py" and prior_error is None:
         return PatchProposal(file_path, "SYNTAX_BUG", "First attempt (broken)")
-
-    migrated = content.replace("deprecated_call(", "modern_call(")
-    return PatchProposal(
-        file_path=file_path,
-        new_content=migrated,
-        summary="Replaced deprecated_call with modern_call",
-    )
+    return PatchProposal(file_path, content.replace("deprecated_call(", "modern_call("), "Migrated call")
 
 
-# --- 4. Staged Worker Pipeline (Implement <-> Verify Sandwich) ---
 async def process_one_target(
-    file_path: str,
-    original_content: str,
-    sem: asyncio.Semaphore,
-    max_attempts: int = 2,
-    timeout_s: float = 0.5,
+    file_path: str, original_content: str, sem: asyncio.Semaphore, max_attempts: int = 2, timeout_s: float = 0.5
 ) -> WorkerOutcome:
     async with sem:
         prior_error: Optional[str] = None
         for attempt in range(1, max_attempts + 1):
             try:
-                proposal = await asyncio.wait_for(
-                    mock_llm_migrate(file_path, original_content, prior_error),
-                    timeout=timeout_s,
-                )
+                proposal = await asyncio.wait_for(mock_llm_migrate(file_path, original_content, prior_error), timeout=timeout_s)
             except asyncio.TimeoutError:
                 return WorkerOutcome(file_path, False, attempt, error=f"Timed out after {timeout_s}s")
             except Exception as exc:
@@ -357,19 +228,10 @@ async def process_one_target(
             if passed:
                 return WorkerOutcome(file_path, True, attempt, summary=proposal.summary)
             prior_error = verify_msg
-
-        return WorkerOutcome(
-            file_path, False, max_attempts, error=f"Verification failed: {prior_error}"
-        )
+        return WorkerOutcome(file_path, False, max_attempts, error=f"Verification failed: {prior_error}")
 
 
-# --- 5. Fan-Out / Fan-In Orchestrator with Checkpoint Resume ---
-async def run_migration_workflow(
-    repo_files: dict[str, str],
-    checkpoint_path: Path,
-    max_concurrency: int = 3,
-) -> dict[str, object]:
-    # Load already-completed items for crash-safe idempotent resume
+async def run_migration_workflow(repo_files: dict[str, str], checkpoint_path: Path, max_concurrency: int = 3) -> dict[str, object]:
     completed: dict[str, WorkerOutcome] = {}
     if checkpoint_path.exists():
         for line in checkpoint_path.read_text(encoding="utf-8").splitlines():
@@ -377,15 +239,11 @@ async def run_migration_workflow(
             if data.get("ok"):
                 completed[data["file_path"]] = WorkerOutcome(**data)
 
-    # Stage 1: Deterministic Discovery
     targets = discover_targets(repo_files, needle="deprecated_call(")
     remaining = [f for f in targets if f not in completed]
-
-    # Stage 2: Bounded Parallel Fan-Out
     sem = asyncio.Semaphore(max_concurrency)
     tasks = [process_one_target(f, repo_files[f], sem) for f in remaining]
 
-    # Stage 3: Streaming Fan-In & Incremental Checkpointing
     fresh_outcomes: list[WorkerOutcome] = []
     checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
     with checkpoint_path.open("a", encoding="utf-8") as ckpt:
@@ -396,21 +254,17 @@ async def run_migration_workflow(
             ckpt.flush()
 
     all_outcomes = list(completed.values()) + fresh_outcomes
-    succeeded = [o for o in all_outcomes if o.ok]
-    failed = [o for o in all_outcomes if not o.ok]
-
-    # Stage 4: Structured Aggregation Report
     return {
         "total_discovered": len(targets),
         "skipped_from_checkpoint": len(completed),
-        "succeeded": [asdict(o) for o in succeeded],
-        "failed": [asdict(o) for o in failed],
+        "succeeded": [asdict(o) for o in all_outcomes if o.ok],
+        "failed": [asdict(o) for o in all_outcomes if not o.ok],
     }
 
 
 async def main() -> None:
     fake_repo = {
-        "src/clean.py": "def ok(): return modern_call(1)",       # skipped by discovery
+        "src/clean.py": "def ok(): return modern_call(1)",
         "src/orders.py": "def buy(): return deprecated_call(1)",
         "src/billing.py": "def bill(): return deprecated_call(2)",
         "src/needs_retry.py": "def x(): return deprecated_call(3)",
@@ -420,29 +274,22 @@ async def main() -> None:
     ckpt = Path("/tmp/demo_workflow/checkpoint.jsonl")
     if ckpt.exists():
         ckpt.unlink()
-
-    report = await run_migration_workflow(fake_repo, ckpt, max_concurrency=3)
-    print(json.dumps(report, indent=2))
+    print(json.dumps(await run_migration_workflow(fake_repo, ckpt, max_concurrency=3), indent=2))
 
 
 if __name__ == "__main__":
     asyncio.run(main())
 ```
 
-Look at what happens when you run this workflow:
-- `src/clean.py` never touches an LLM (zero wasted tokens).
-- `src/needs_retry.py` fails deterministic verification on attempt 1, feeds the exact `SyntaxError` back into attempt 2, and succeeds automatically.
-- `src/flaky_timeout.py` times out cleanly and `src/unfixable.py` catches its 503 error, **without** losing the 3 succeeded files, which are already safely checkpointed to disk!
-
 ---
 
 ## 8. Key Takeaways & Quick Self-Check
 
-- **Code for control flow, LLMs for judgment:** Whenever the macro sequence of steps is known upfront, write deterministic code for loops, branching, parallelism, and retries instead of asking an LLM to juggle 50 items in one chat window.
-- **Use Fan-Out / Fan-In for breadth and consistency:** Split targets deterministically, map each item through a focused isolated agent, and reduce structured outputs, preventing context bloat and skipped items.
-- **Build Deterministic Sandwiches:** Pre-filter inputs with fast CLI/AST tools and post-verify outputs with real compilers, linters, and test runners inside bounded retry loops.
-- **Engineer for partial failure:** Always bound concurrency with semaphores, enforce per-item timeouts, validate structured return contracts, wrap results in `ok/error` envelopes, and checkpoint completed items so crashes never waste finished work.
-- **Know when to stay autonomous:** Use programmatic workflows when the shape of the work is predictable; keep open-ended autonomous agent loops (or hybrid workflows with mini-agent nodes) for genuinely exploratory debugging and design.
+- **Code for control flow, LLMs for judgment:** Put loops, branching, concurrency, and retries in deterministic code whenever the macro structure is known.
+- **Fan-Out / Fan-In scales breadth cleanly:** Deterministic split + isolated parallel workers + structured reduction eliminates skipped items and context bloat.
+- **Build Deterministic Sandwiches:** Pre-filter with fast CLI/AST tools and post-verify with real compilers, linters, and test runners inside bounded retry loops.
+- **Engineer for partial failure:** Bound concurrency with semaphores, set per-item timeouts, validate structured contracts, wrap outcomes in `ok/error` envelopes, and checkpoint to JSONL incrementally.
+- **Keep autonomy where it belongs:** Use interactive or embedded mini-agents for genuinely open-ended exploration.
 
 ### Quick Self-Check
 

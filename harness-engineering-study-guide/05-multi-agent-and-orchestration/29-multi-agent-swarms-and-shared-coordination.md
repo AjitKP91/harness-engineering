@@ -1,55 +1,30 @@
-> **Module 5: Multi-Agent & Orchestration** | Prerequisites: Chapters 26–28 | Reading Time: ~22 min
+> **Module 5: Multi-Agent & Orchestration** | Prerequisites: Chapters 26–28 | Reading Time: ~14 min
 >
 > [← 28. Inter-Agent Messaging & Reactive Wakeups](./28-inter-agent-messaging-and-reactive-wakeups.md) | [Table of Contents](../README.md) | [30. Planning Mode & Task Tracking →](./30-planning-mode-and-task-tracking.md)
 
 # 29. Multi-Agent Swarms & Shared Coordination
 
-In Chapters 26–28, you learned the three building blocks of multi-agent systems: how to spawn an isolated subagent (Chapter 26), how to give parallel writers separate Git worktrees so they do not overwrite each other's files (Chapter 27), and how to pass messages asynchronously with reactive wakeups (Chapter 28).
-
-Now comes the hardest question in multi-agent harness engineering: **when you put 3, 5, or 10 agents on the same project, how do you organize them so they actually multiply your output instead of multiplying your chaos?**
+Chapters 26–28 built the primitives: isolated subagents, Git worktrees, and reactive messaging. Now comes the hardest scaling question: **when you put 3, 5, or 10 agents on one codebase, how do you organize them so they multiply output instead of multiplying chaos?**
 
 ---
 
 ## 1. The Simple Idea: A Restaurant Kitchen Brigade
 
-Imagine trying to serve dinner to 100 guests.
+One chef cooking for 100 guests avoids conflicts yet hits a speed wall. Six uncoordinated chefs yelling *"Make dinner!"* double-cook the same steak, set one oven to 450°F for pizza and 325°F for soufflé, and stall waiting on each other. Restaurants solved this with the **brigade system**: **clear stations** (ownership boundaries), a **shared ticket rail** (atomic task queue), and an **expeditor + tasting pass** (coordinator + evaluator).
 
-If you put **one chef** in the kitchen, they have perfect awareness of every plate (nothing conflicts, and every sauce matches every protein) but they can only cook so fast before orders pile up and guests wait two hours.
-
-Now imagine you throw **six chefs** into the same kitchen with no rules and yell, *"Make dinner!"* What happens?
-- Two chefs both try to cook the same steak.
-- One chef turns the oven to 450°F for pizza while another puts in a soufflé that needs 325°F.
-- Nobody knows who is supposed to plate the appetizers, so four chefs stand around asking each other what to do.
-- Half the dishes come out cold while the other half never get started.
-
-Real restaurants solved this over a century ago with the **brigade system** (a structured team coordination model):
-1. **Clear stations (Ownership Boundaries):** One person owns the grill, one owns sauces, one owns pastry. Nobody reaches across someone else's cutting board.
-2. **A shared ticket rail (Task Queue):** Every order is pinned to a visible rail. When a chef pulls a ticket, nobody else cooks that exact ticket.
-3. **An expeditor (Coordinator) and a tasting pass (Evaluator):** One person calls out timing and checks every plate before it leaves the kitchen.
-
-A **multi-agent swarm** works on the exact same principle. "Swarm" is a catchy word, but in production harness engineering it does **not** mean a free-for-all mob of autonomous bots. It means a **coordinated group of independent agent sessions** linked by explicit roles, ownership boundaries, shared task state, and structured communication.
-
-Without shared coordination, adding more agents does not make your harness smarter: it makes it **faster at creating merge conflicts, contradictory architectures, and giant API bills**.
+A production **multi-agent swarm** is not a mob of autonomous bots; it is a coordinated team linked by explicit roles, disjoint ownership, shared task state, and structured communication.
 
 ---
 
 ## 2. Why This Matters in a Real Agent Harness
 
-When a single coding agent tackles a massive task (say, auditing 40 microservices, migrating a full-stack app across frontend and backend, or building an entire application over several hours) three limits eventually bite:
-
-1. **Wall-clock latency:** A single agent works serially, one tool call or small parallel batch at a time. Investigating five independent subsystems sequentially takes 5× as long as investigating them concurrently.
-2. **Context pollution and degradation:** Every file read, failed test log, and blind alley piles into one context window. Even with compaction (Chapter 10), trying to hold frontend CSS, database schemas, auth middleware, and end-to-end Playwright logs in one thread degrades reasoning quality.
-3. **The self-evaluation trap:** When the same agent writes code and grades its own work, it suffers from **sunk-cost bias**: remembering how hard it tried, it frequently convinces itself that a broken layout or half-tested endpoint is "good enough."
-
-Well-designed multi-agent coordination directly attacks all three problems: splitting breadth-first work across parallel workers, isolating noisy exploration, and putting a skeptical, fresh-context evaluator between the builder and the user.
-
-At the same time, **coordination has a steep tax**. Every extra agent duplicates system prompts, reads overlapping files, and spends tokens communicating. Real harness engineering is knowing *both* how to build rock-solid swarm coordination *and* when to leave the swarm in the toolbox and use a single agent instead.
+Single coding agents hit three limits on large tasks: (1) **wall-clock latency** from serial execution, (2) **context pollution** juggling frontend CSS, schemas, auth, and Playwright logs in one thread, and (3) **self-evaluation sunk-cost bias**, where the author convinces itself its own buggy output is "good enough." Swarms attack all three, yet carry a **steep coordination tax** (duplicate prompts, overlapping reads, chatter), so harness engineers must know *how* to coordinate swarms and *when* a single agent wins.
 
 ---
 
 ## 3. The Big Picture
 
-Here is how a production multi-agent harness coordinates a team of workers around shared state, isolated workspaces, and a watchdog monitor:
+A production swarm separates the **Shared Task Queue** (source of truth), **Message Board / Mailboxes** (async coordination), **Ownership Boundaries + Worktrees**, and a **Watchdog Monitor**:
 
 ```mermaid
 flowchart TD
@@ -74,22 +49,15 @@ flowchart TD
     Merge --> Done["Verified Result to User"]
 ```
 
-Notice the separation of concerns:
-- The **Shared Task Queue** is the single source of truth for *what work exists, who owns it, and what depends on what*.
-- The **Message Board / Mailboxes** handle *asynchronous coordination* (clarifications, interface updates, bug reports).
-- Each writer works inside its own **Ownership Boundary** and **isolated worktree**.
-- The **Monitor** ensures no stalled worker silently freezes the whole team.
-
 ---
 
 ## 4. Deep Dive: Subtopic by Subtopic
 
 ### 4.1 Swarm Topologies
 
-A **topology** is simply the "org chart" of your agents: who talks to whom, and in what order work flows. Almost every real-world multi-agent coding harness uses one (or a hybrid) of four core topologies:
+Almost every coding swarm uses one (or a hybrid) of **four topologies**:
 
-#### 1. Coordinator–Worker (Hub-and-Spoke)
-One **Lead / Coordinator** agent breaks the goal into independent subtasks, dispatches them to parallel **Worker** agents, waits for results, and synthesizes the final answer.
+1. **Coordinator–Worker (Hub-and-Spoke):** Lead decomposes and dispatches parallel workers, then synthesizes. Great for breadth-first research or sharded refactors; coordinator bottlenecks if workers need frequent cross-talk.
 
 ```mermaid
 flowchart TD
@@ -99,21 +67,15 @@ flowchart TD
     WC["Worker C"]
     Coord --> WA & WB & WC
 ```
-- **Best for:** Breadth-first research, scanning multiple directories, parallel test debugging, or sharded refactoring across independent modules.
-- **Weakness:** The coordinator becomes a bottleneck if workers need frequent back-and-forth with each other.
 
-#### 2. Pipeline / Assembly Line
-Work flows through sequential specialist stages, where each stage starts with a fresh context seeded only by the previous stage's structured artifact.
+2. **Pipeline / Assembly Line:** Sequential specialist stages seeded with fresh contexts and structured artifacts. Clean handoffs; late upstream errors require looping back.
 
 ```mermaid
 flowchart LR
     R["Researcher"] -->|"spec.md"| A["Architect"] -->|"plan.md"| B["Builder"] -->|"diff"| V["Verifier"]
 ```
-- **Best for:** Predictable, multi-phase software workflows where separating exploration from design from coding prevents context clutter.
-- **Weakness:** Strictly sequential; errors discovered at stage 4 require looping back to stage 2 or 3.
 
-#### 3. Shared Message Board (Peer-to-Peer / Blackboard)
-Agents share a persistent **blackboard** (or message channel + peer mailboxes) and a shared task list. Workers can talk directly to each other, for example, a backend worker posting `"Changed POST /orders response field from total to total_cents"` so the frontend worker adjusts immediately without routing through a central bottleneck.
+3. **Shared Message Board (Peer-to-Peer / Blackboard):** Peers read a shared board/task queue and message directly (e.g., backend notifying frontend of a field rename). Great for cross-layer features and competing-hypothesis debugging; highest chatter/overlap risk if ownership is fuzzy.
 
 ```mermaid
 flowchart TD
@@ -126,11 +88,8 @@ flowchart TD
     FE <--> BE
     BE <--> QA
 ```
-- **Best for:** Cross-layer features, competing-hypothesis debugging (e.g., three investigators testing different root causes and challenging each other's evidence).
-- **Weakness:** Highest risk of chatter, message storms, and duplicated effort if ownership rules are fuzzy.
 
-#### 4. Peer Review / Generator–Evaluator (Adversarial Loop)
-Inspired by Generative Adversarial Networks (GANs), one agent (**Generator**) builds the solution while a separate, completely fresh-context agent (**Evaluator**) grades it against strict acceptance criteria using real tools (test suites, type-checkers, or a live browser).
+4. **Generator–Evaluator (GAN-Inspired Adversarial Loop):** A fresh-context **Evaluator** grades the **Generator**'s work against an acceptance contract using real tests or a browser. Defeats self-evaluation bias; needs a crisp rubric to prevent endless nitpicking.
 
 ```mermaid
 flowchart LR
@@ -139,36 +98,25 @@ flowchart LR
     Eval -->|"FAIL: concrete bug list"| Gen
     Eval -->|"PASS"| Done(["Done"])
 ```
-- **Best for:** Long-running app builds, UI/UX quality verification, security reviews, and any task where "looks right to the author" is not good enough.
-- **Weakness:** Extra latency and token cost per review cycle; requires a well-calibrated rubric so the evaluator is neither too lenient nor endlessly nitpicking.
 
-#### Topology Trade-Off Matrix
-
-| Topology | Parallelism | Coordination Overhead | Best Use Case | Primary Failure Mode |
+| Topology | Parallelism | Overhead | Best Use Case | Primary Failure Mode |
 | :--- | :--- | :--- | :--- | :--- |
-| **Coordinator–Worker** | High | Low–Medium | Breadth-first research, independent file shards | Coordinator context overload during synthesis |
-| **Pipeline / Assembly Line** | Low | Low | Clean staged delivery (spec → code → test) | Late discovery of upstream design mistakes |
-| **Shared Message Board** | High | High | Cross-layer features, collaborative debugging | Message chatter, overlapping edits, diffusion of responsibility |
-| **Generator–Evaluator** | Low–Medium | Medium | High-assurance coding, UI verification, long runs | Endless nitpick loops if exit criteria are vague |
-
----
+| **Coordinator–Worker** | High | Low–Med | Breadth-first research, independent shards | Coordinator context overload during synthesis |
+| **Pipeline** | Low | Low | Staged delivery (`spec → code → test`) | Late discovery of upstream design bugs |
+| **Shared Message Board** | High | High | Cross-layer features, hypothesis debugging | Chatter, overlapping edits, unclear ownership |
+| **Generator–Evaluator** | Low–Med | Medium | High-assurance coding, UI verification | Endless nitpicking if exit criteria are vague |
 
 ### 4.2 Ownership Boundaries (File & Module Sharding)
 
-If two workers edit `src/api/users.ts` at the same time, even in separate Git worktrees, you have not eliminated conflict; you have merely **postponed it to merge time**. Resolving semantic merge conflicts between two agents who made incompatible assumptions is often harder than having one agent write both changes cleanly.
-
-Production swarms prevent collisions through **explicit ownership boundaries** (often called **sharding**, borrowed from databases where data is partitioned into non-overlapping slices):
-
-1. **Define interface contracts *before* fan-out:** Before Worker A builds the React checkout form and Worker B builds the Express checkout endpoint, the coordinator (or a quick design step) locks down the shared contract, for example, `src/types/checkout.ts` or an OpenAPI spec. Neither worker modifies the contract unilaterally; contract changes go through the coordinator or require an explicit peer handshake.
-2. **Assign disjoint file globs:** Every worker's brief specifies the exact directories or files it owns:
-   - `worker-ui`: owns `web/src/checkout/**` and `web/tests/checkout/**`
-   - `worker-api`: owns `server/src/checkout/**` and `server/tests/checkout/**`
-   - Shared files (`package.json`, `schema.prisma`, `src/types/**`): owned **exclusively** by the coordinator or a dedicated integration step.
-3. **Enforce boundaries in the harness, not just the prompt:** Telling an LLM *"please only edit files in `web/`"* works ~90% of the time, until a worker gets frustrated by a backend error and "helpfully" edits `server/routes.ts` anyway. A real harness enforces write scopes deterministically in its `edit_file` / `write_file` tool router (and filesystem sandbox):
+Two workers editing `src/api/users.ts` in separate worktrees only postpone semantic conflicts to merge time. Prevent collisions with **sharding**:
+1. **Lock shared interface contracts *before* fan-out** (`src/types/checkout.ts` or OpenAPI); contract updates go through the coordinator or an explicit handshake.
+2. **Assign disjoint file globs:** `worker-ui` owns `web/src/checkout/**`; `worker-api` owns `server/src/checkout/**`; shared files (`package.json`, `schema.prisma`, `src/types/**`) belong strictly to the coordinator or integration step.
+3. **Enforce write scopes deterministically in the tool router** so rejections double as steering signals:
 
 ```python
 from fnmatch import fnmatch
 from pathlib import PurePosixPath
+
 
 class OwnershipGuard:
     """Deterministic write-scope enforcer for a swarm worker."""
@@ -178,53 +126,24 @@ class OwnershipGuard:
         self.allowed_write_globs = allowed_write_globs
 
     def check_write(self, relative_path: str) -> tuple[bool, str]:
-        # Normalize path to prevent "../" traversal out of the owned subtree
         normalized = PurePosixPath(relative_path).as_posix().lstrip("./")
         if ".." in PurePosixPath(normalized).parts:
             return False, f"Path traversal blocked for '{relative_path}'."
-
-        for pattern in self.allowed_write_globs:
-            if fnmatch(normalized, pattern):
-                return True, "ok"
-
+        if any(fnmatch(normalized, pat) for pat in self.allowed_write_globs):
+            return True, "ok"
         return (
             False,
-            f"Ownership violation: worker '{self.worker_id}' cannot modify '{normalized}'. "
-            f"Allowed write globs: {self.allowed_write_globs}. "
-            f"If a shared contract needs updating, message the coordinator instead.",
+            f"Ownership violation: '{self.worker_id}' cannot modify '{normalized}' "
+            f"(allowed: {self.allowed_write_globs}). Message the coordinator for shared contract edits.",
         )
 ```
 
-Notice the error message: it doesn't just crash; it tells the worker *why* the edit was rejected and *what to do instead* (message the coordinator). Good harness boundaries double as steering signals.
-
----
-
 ### 4.3 Shared State, Task Queues & Claim/Lock Semantics
 
-In a swarm, you cannot rely on chat messages alone to remember what is done and what is left. Chat histories grow noisy, get compacted, and live in separate windows. Instead, swarms keep a **shared, structured Task Queue** (often stored on disk as JSON/JSONL or in SQLite) that every agent reads and updates through dedicated tools.
-
-A production task queue needs three properties:
-
-#### 1. Dependency-Aware Tasks (a DAG)
-A **DAG (Directed Acyclic Graph)** is simply a set of tasks with "must finish before" arrows (`blocked_by`) and no circular loops (A cannot wait on B while B waits on A).
-- Task `T1`: Define shared TypeScript types (`blocked_by: []`)
-- Task `T2`: Implement API handler (`blocked_by: ["T1"]`)
-- Task `T3`: Implement UI form (`blocked_by: ["T1"]`)
-- Task `T4`: Run E2E Playwright integration suite (`blocked_by: ["T2", "T3"]`)
-
-Workers are only allowed to claim tasks whose status is `pending` **and** whose `blocked_by` list contains only `completed` tasks. As soon as `T1` completes, both `T2` and `T3` automatically become claimable in parallel.
-
-#### 2. Atomic Claim Semantics (No Double-Booking)
-Suppose Worker A and Worker B both call `list_tasks()`, see that `T2` is `pending`, and both try to start working on `T2` at the exact same millisecond. That is a classic **TOCTOU (Time-of-Check to Time-of-Use) race condition**.
-
-To prevent double-booking, claiming a task must be **atomic**: using either an OS file lock (`fcntl.flock` / `lockfile`), an SQLite `BEGIN IMMEDIATE` transaction, or **Compare-And-Swap (CAS)** optimistic versioning (`UPDATE tasks SET status='in_progress', owner=? WHERE id=? AND status='pending' AND version=?`). Only one worker succeeds; the loser receives `"Task T2 already claimed by worker-api"` and picks the next unblocked task.
-
-#### 3. Leases (Time-Bounded Locks)
-What happens if Worker A claims `T2`, then crashes, hits a rate limit, or gets killed by an out-of-memory error? If the lock lasts forever, `T2` stays stuck in `in_progress` permanently and blocks `T4` forever.
-
-The fix is a **lease** (a lock with an expiration timestamp, `lease_expires_at`). While Worker A is actively taking turns, the harness automatically renews its lease (a **heartbeat**). If Worker A dies and stops renewing, the lease expires after, say, 3 minutes, and the coordinator or monitor safely reclaims `T2` and returns it to `pending` (with an incremented `attempt` counter).
-
-Here is what a clean shared task record looks like on disk:
+Chat histories compact and fragment; keep task state in a disk-backed **Shared Task Queue** (JSON/JSONL or SQLite) with three guarantees:
+1. **Dependency-Aware DAG (`blocked_by`):** No circular loops; once `T1` (shared types) completes, `T2` (API) and `T3` (UI) unlock concurrently, then `T4` (E2E Playwright) unlocks after both finish.
+2. **Atomic Claims (No TOCTOU Double-Booking):** Acquire an OS file lock (`fcntl.flock`), SQLite `BEGIN IMMEDIATE`, or optimistic **Compare-And-Swap (CAS)** (`UPDATE tasks SET status='in_progress', owner=? WHERE id=? AND status='pending' AND version=?`).
+3. **Time-Bounded Leases & Heartbeats:** Every claim carries `lease_expires_at` renewed by the harness while active; if a worker crashes or OOMs, expiry lets the watchdog reclaim the task to `pending` (incrementing `attempt` up to `max_attempts`).
 
 ```json
 {
@@ -237,123 +156,68 @@ Here is what a clean shared task record looks like on disk:
   "lease_expires_at": "2026-11-25T19:45:00Z",
   "attempt": 1,
   "max_attempts": 3,
-  "acceptance_criteria": [
-    "Validates cart schema and rejects negative quantities with HTTP 400",
-    "pytest server/tests/checkout/ passes with 0 failures"
-  ],
+  "acceptance_criteria": ["Rejects negative quantities with HTTP 400", "pytest server/tests/checkout/ passes"],
   "handoff_artifact": ".swarm/handoffs/task-02.md"
 }
 ```
 
-Notice the `handoff_artifact` field: instead of dumping 2,000 words of notes into the JSON queue, the worker writes a concise markdown summary (files changed, test commands run, edge cases discovered) to disk and puts the pointer in the task record.
-
----
-
 ### 4.4 Stall Detection, Monitoring & Graceful Shutdown
 
-Distributed systems fail quietly. In a multi-agent swarm, there are four common "stuck" states you must distinguish:
-
-| State | What Is Actually Happening | Correct Harness Action |
+| State | Reality | Harness Action |
 | :--- | :--- | :--- |
-| **Legitimately Waiting** | Worker finished its task, went to sleep on the board, costing zero tokens. | Do nothing: this is healthy! |
-| **Busy on Slow Tool** | Worker is running `cargo build` or a 2-minute E2E test suite. | Keep renewing lease while child process is alive; do not interrupt prematurely. |
-| **Wedged / Thrashing** | Worker has made 10 consecutive tool calls without passing tests, or is looping on the same file edit. | Monitor detects lack of progress, sends a corrective nudge or escalates to Coordinator to reassign/re-scope. |
-| **Deadlock / Mutual Wait** | Worker A posted a question to Worker B; Worker B is asleep waiting for Worker A's branch. | Stall monitor notices *all* agents are idle while `pending` or `in_progress` tasks remain, and wakes the one member who can unstick the queue. |
+| **Legitimately Waiting** | Finished work, sleeping at 0 tokens. | Healthy: do nothing. |
+| **Busy on Slow Tool** | Running `cargo build` or 2-minute E2E tests. | Keep renewing lease while child process is alive. |
+| **Wedged / Thrashing** | 10 consecutive edits failing the same test. | Monitor nudges or escalates to Coordinator to re-scope. |
+| **Deadlock / Mutual Wait** | All agents idle while `pending`/`in_progress` tasks remain. | Watchdog wakes *only* the single member who can unstick the queue. |
 
-#### The Dedicated Monitor Pattern
-Instead of having the Coordinator burn tokens every 30 seconds asking *"Are you done yet?"* (the polling anti-pattern from Chapter 28), modern swarms run a lightweight **watchdog timer** (in deterministic harness code, or a cheap, low-frequency monitor agent woken by a timer):
-1. Check if any `in_progress` task has an expired lease or zero new tool events for `N` minutes.
-2. Check if the *entire* swarm is `waiting` while uncompleted tasks still exist (global stall).
-3. If stalled, inspect the last 5 board messages and task statuses, then wake **only** the single agent (usually the Coordinator or the blocking worker) with a concrete summary of what is stuck.
+Use a lightweight **timer-driven watchdog** (deterministic code or a low-frequency monitor) rather than coordinator polling (Ch. 28). For **Graceful Shutdown**, never delete a dirty worktree before landing commits; follow **1. Drain** (stop assigning, send `shutdown_requested`) → **2. Checkpoint/Commit** (atomic finish + handoff note) → **3. Land/Merge** (merge/PR + full test suite) → **4. Teardown** (terminate sessions + delete worktrees).
 
-#### Graceful Shutdown (Land the Work Before Killing the Worker!)
-Remember from Chapter 27 that each editing worker lives in an **ephemeral worktree or branch**. Killing a worker process and deleting its workspace *before* landing its commits is a classic data-loss bug.
+### 4.5 Economics & Diminishing Returns: When Swarms Win (and Lose)
 
-Graceful shutdown follows a strict 4-step protocol:
-1. **Drain:** Stop assigning new tasks; send a `shutdown_requested` message to active workers.
-2. **Checkpoint / Commit:** Each worker finishes its current atomic edit (or rolls back a half-finished edit), runs a quick sanity check, commits to its branch, and posts a final handoff note.
-3. **Land / Merge:** The coordinator merges (or cherry-picks / opens PRs for) each completed branch into the main integration branch and runs the final test suite.
-4. **Teardown:** Only *after* the branch is safely landed (or explicitly discarded on failure) does the harness terminate the worker sessions and delete the temporary worktrees.
+Two landmark 2025 write-ups defined modern swarm strategy:
+- **Anthropic's Multi-Agent Research System:** Opus lead + parallel Sonnet workers beat single-agent Opus by **90.2%** on breadth-first research, at roughly **15× chat tokens** (vs. ~4× for a single agent).
+- **Cognition's *"Don't Build Multi-Agents"* (Walden Yan):** Warned against parallel writers on tightly coupled code due to **context fragmentation ("Game of Telephone")** and **implicit conflicting decisions** (naming, error style, state shapes).
 
----
-
-### 4.5 Economics & Diminishing Returns: When Swarms Beat Single Agents (and When They Don't)
-
-This is the single most important strategic lesson in Module 5.
-
-In mid-2025, two landmark engineering write-ups framed the entire industry debate on multi-agent systems:
-
-1. **Anthropic's Multi-Agent Research System** showed that an Orchestrator–Worker setup (Claude Opus as lead, parallel Claude Sonnet workers) outperformed a single Opus agent by **90.2%** on complex, breadth-first research benchmarks: *at the cost of roughly **15× more tokens** than standard chat* (compared to ~4× for a single-agent loop).
-2. **Cognition's *"Don't Build Multi-Agents"*** (by Walden Yan, makers of Devin) pushed back hard on parallel-writer coding swarms, identifying two structural failure modes:
-   - **Context fragmentation ("Game of Telephone"):** Every time context is summarized across agent boundaries, subtle assumptions are dropped.
-   - **Implicit conflicting decisions:** Writing code involves hundreds of tiny implicit decisions (naming conventions, error handling style, helper abstractions, state shape). When two parallel agents write tightly coupled code simultaneously, their implicit decisions clash violently at integration time.
-
-Later follow-ups from both camps converged on a nuanced, practical engineering rule, often called the **Single-Writer / Parallel-Reader Principle**:
-
-- **Parallel readers almost always win:** Breadth-first exploration, searching a huge monorepo, investigating 4 competing bug hypotheses, running specialized read-only code reviews (security, performance, correctness), or evaluating a live build in a fresh context. Here, context isolation is a *feature*, not a bug.
-- **Parallel writers only win when the task is naturally shardable:** Independent microservices, separate frontend/backend behind a pre-agreed API contract, migrating 30 isolated test files, or building self-contained plugins.
-- **A single well-engineered agent wins when the task is tightly coupled:** Refactoring a core data model that touches 12 interconnected files, chasing down one subtle race condition across layers, or iterating quickly on a small feature.
-
-There is also **Amdahl's Law for Agents**: if 30% of your task is inherently sequential (planning, defining shared types, final integration, fixing cross-module test failures), then even with infinite parallel workers, your maximum theoretical speedup is capped at $1 / 0.30 \approx 3.33\times$, while your token cost climbs linearly (or super-linearly) with every worker you add!
-
-#### Decision Matrix: Single Agent vs. Subagents vs. Full Swarm
+Both converged on the **Single-Writer / Parallel-Reader Principle**: parallel readers almost always win; parallel writers win only on naturally shardable work (disjoint services, frontend/backend behind locked contracts, isolated test migrations); tightly coupled refactors belong to one agent. Remember **Amdahl's Law for Agents**: if 30% of a task is sequential (planning, contracts, integration), even infinite workers cap speedup at $1 / 0.30 \approx 3.33\times$ while token cost climbs linearly or worse!
 
 | Task Shape | Best Architecture | Why |
 | :--- | :--- | :--- |
-| Fix a localized bug or refactor a tightly coupled module | **Single Agent** (with good context engineering) | Full shared context eliminates implicit-decision conflicts; lowest token cost. |
-| Broad codebase search + localized implementation | **Single Writer + Read-Only Subagents** | Parallel subagents compress search noise; one writer keeps all code decisions coherent. |
-| Long-running app build needing high UI/functional polish | **Planner → Generator ↔ Evaluator** | Isolated evaluator eliminates self-evaluation bias without parallel-writer merge wars. |
-| Large, cleanly decomposable multi-module feature or audit | **Full Swarm (Coordinator + Sharded Workers + Shared Queue)** | True wall-clock parallelism across disjoint file ownership boundaries. |
+| Localized bug or tightly coupled refactor | **Single Agent** | Full shared context; zero implicit-decision clashes; cheapest. |
+| Broad search + localized edit | **Single Writer + Read-Only Subagents** | Parallel subagents cut search noise; one writer keeps edits coherent. |
+| Long-running app needing polish | **Planner → Generator ↔ Evaluator** | Fresh evaluator eliminates self-grading bias without merge wars. |
+| Cleanly shardable multi-module feature/audit | **Full Swarm (Coordinator + Sharded Workers)** | True parallelism across disjoint ownership boundaries. |
 
-> **Rule of thumb:** Earn your complexity. Start with a single agent. Add read-only subagents when search noise bloats your context. Add an isolated evaluator when self-grading fails. Reach for a full multi-writer swarm *only* when you can draw clean, non-overlapping file ownership boundaries and the time savings clearly justify a 3×–15× token multiplier.
+> **Rule of thumb:** Earn your complexity. Reach for a multi-writer swarm only when clean non-overlapping file ownership exists and wall-clock savings justify a 3×–15× token multiplier.
 
 ---
 
 ## 5. How Real Harnesses Do It
 
-- **Claude Code Agent Teams (2026):** Moves beyond hierarchical parent-only subagents by introducing a **Team Lead** (optionally in *Delegate Mode*, focused purely on coordination), independent **Teammates** running in separate context windows, a **file-locked Shared Task List** with dependency blocking (`pending` → `in_progress` → `completed`), and direct peer-to-peer **Mailboxes** stored as local JSON files (`~/.claude/teams/{team-name}/inboxes/{agent-name}.json`). Users can inspect or steer individual teammates live in-process or across `tmux` / iTerm2 split panes.
-- **Anthropic's Planner–Generator–Evaluator Harness (Long-Running Apps):** Separates a multi-hour build into three isolated subprocess roles inspired by GANs. Before coding starts, the Generator and Evaluator negotiate a **default-FAIL acceptance contract** (every criterion starts `false` and can only flip to `true` with objective proof from tests or Playwright browser inspection). All handoffs happen through structured markdown artifacts on disk so agents cannot "hallucinate" progress.
-- **Anthropic's Orchestrator–Worker Research Harness:** Uses **model tiering** (frontier model as Orchestrator for strategy and synthesis; faster mid-tier models as parallel search Workers) plus explicit **effort-scaling rules** in the lead prompt (e.g., 1 agent for simple lookups, 2–4 for comparisons, 10+ only for massive breadth-first queries) to prevent over-spawning.
-- **Cognition (Devin) Context-Engineered Execution:** Keeps file mutations strictly single-threaded with continuous action traces and intelligent compaction, delegating only read-heavy intelligence gathering and clean-context reviews to parallel helper agents.
-- **Shared-Board Swarms (e.g., Antigravity Swarm / Blackboard Architectures):** Combine a public message board where worker briefs and updates are visible to everyone, per-worker `workspace: "share"` (Git worktree) isolation for parallel authors, `inherit` workspaces for read-only verifiers, and a timer-driven monitor role that detects global stalls and wakes the exact member who can unblock progress.
+- **Claude Code Agent Teams:** Combines a **Team Lead** (optional Delegate Mode), independent **Teammates**, a file-locked Shared Task List (`pending` → `in_progress` → `completed` with dependencies), and peer JSON mailboxes (`~/.claude/teams/{team-name}/inboxes/{agent-name}.json`), inspectable across `tmux`/iTerm2 panes.
+- **Anthropic's Planner–Generator–Evaluator & Orchestrator–Worker Research:** Uses GAN-inspired **default-FAIL acceptance contracts** verified via tests/Playwright for long builds, and model tiering + effort-scaling rules (1 agent simple, 2–4 comparison, 10+ massive breadth-first) for research.
+- **Cognition (Devin):** Keeps mutations single-threaded with continuous traces and compaction, delegating only read-heavy gathering and clean-context reviews.
+- **Shared-Board Swarms (e.g., Antigravity Swarm):** Public message board, `workspace: "share"` Git worktrees for parallel authors vs. `inherit` for readers/verifiers, and a timer-driven monitor role detecting global stalls.
 
 ---
 
 ## 6. Common Pitfalls & Failure Modes
 
-1. **Unsharded Parallel Writers ("Merge Hell"):**
-   - *Symptom:* Three workers all edit `app.py` and `utils.py` concurrently; integration spends more tokens fixing conflicts than writing the feature.
-   - *Fix:* Lock shared interfaces upfront, assign disjoint file globs enforced in the harness tool layer, and restrict shared files to the coordinator.
-2. **Self-Evaluation Bias (No Adversarial Separation):**
-   - *Symptom:* A builder agent writes a UI and declares *"Looks great and works smoothly!"* despite broken buttons and failing edge cases.
-   - *Fix:* Run a separate Evaluator agent in a **fresh context** with zero access to the builder's trial-and-error transcript, armed with real execution tools (tests, browser, linter) and a default-FAIL checklist.
-3. **Runaway Spawning on Trivial Tasks:**
-   - *Symptom:* User asks to rename a button; coordinator spawns 5 workers (Architect, Frontend, Backend, QA, Docs) and burns \$4 in tokens.
-   - *Fix:* Put explicit effort-scaling rules in the coordinator prompt and enforce hard caps (`max_workers`, `max_total_tokens`) in deterministic harness code.
-4. **Lost Work on Premature Kill:**
-   - *Symptom:* Coordinator declares victory or times out a worker and immediately deletes its worktree; wiping out 15 minutes of uncommitted changes.
-   - *Fix:* Enforce a strict **drain → commit → merge → teardown** shutdown sequence; refuse to delete a dirty worktree unless explicitly forced.
-5. **Silent Deadlocks in Dependency Graphs:**
-   - *Symptom:* Task A is `blocked_by` Task B, Task B is `blocked_by` Task A (cycle), or a worker crashes while holding a lock with no lease expiry.
-   - *Fix:* Validate the DAG for cycles on every `add_task` call (topological sort / cycle check), and enforce time-bounded leases with automatic watchdog reclamation.
-6. **Chatter Storms on Shared Message Boards:**
-   - *Symptom:* Four peer agents spend 30 turns politely replying *"Thanks, got it!"* and *"Sounds good!"* to each other, burning budget on acknowledgments.
-   - *Fix:* Instruct peers to message **only** when sharing actionable state changes, contract questions, or blockers, and never send pure acknowledgment replies.
+| Pitfall | Failure Mode | Fix |
+| :--- | :--- | :--- |
+| **Unsharded parallel writers ("Merge Hell")** | 3 workers edit `app.py`/`utils.py`; merge fixes cost more than writing it once. | Lock contracts upfront, enforce disjoint globs in tool layer, reserve shared files for coordinator. |
+| **Self-evaluation bias** | Builder declares broken UI "looks great!" | Use a fresh-context Evaluator with tests/browser and a default-FAIL checklist. |
+| **Runaway spawning on trivial tasks** | Renaming one button spawns 5 roles and burns \$4. | Add effort-scaling prompt rules + hard `max_workers` / `max_total_tokens` caps. |
+| **Lost work on premature kill** | Deleting a worker's worktree before landing wipes 15 minutes of edits. | Enforce `drain → commit → merge → teardown`; refuse deleting dirty worktrees unforced. |
+| **Cyclic or unleased DAG deadlocks** | `A blocked_by B` + `B blocked_by A`, or crashed worker holds permanent lock. | Run cycle detection on every `add_task` and enforce time-bounded leases + watchdog reclamation. |
+| **Shared-board chatter storms** | Peers burn 30 turns replying *"Thanks, got it!"* | Post only actionable state changes, contract questions, or blockers; never pure acks. |
 
 ---
 
 ## 7. Build It Yourself: Mini-Lab
 
-Let's build a compact, production-style **Swarm Coordinator Core** in Python (~100 lines) with zero third-party dependencies. It implements:
-1. A **file-locked, dependency-aware Task Queue** (`fcntl.flock`) so two workers can never claim the same task.
-2. **Cycle detection** so bad dependencies cannot deadlock the swarm.
-3. **Time-bounded leases & a Watchdog Stall Detector** that reclaims abandoned work and spots global stalls.
+This zero-dependency Python `SwarmTaskQueue` implements `fcntl.flock` atomic locking, crash-safe temp-file persistence, DFS cycle detection, time-bounded leases, and a watchdog reclaiming expired locks or flagging global stalls.
 
 ```python
-"""
-mini_swarm_coordinator.py — File-locked DAG task queue, atomic claims,
-lease expiration, and stall detection for multi-agent swarms.
-"""
 from __future__ import annotations
 
 import fcntl
@@ -370,7 +234,7 @@ class Task:
     title: str
     owned_globs: list[str]
     blocked_by: list[str] = field(default_factory=list)
-    status: str = "pending"          # pending | in_progress | completed | failed
+    status: str = "pending"  # pending | in_progress | completed | failed
     owner: Optional[str] = None
     lease_expires_at: float = 0.0
     attempt: int = 0
@@ -379,7 +243,7 @@ class Task:
 
 
 class SwarmTaskQueue:
-    """Disk-backed, file-locked shared task queue for parallel agent processes."""
+    """Disk-backed, file-locked DAG task queue for parallel agent processes."""
 
     def __init__(self, state_path: Path, lease_seconds: float = 180.0) -> None:
         self.state_path = state_path
@@ -390,19 +254,14 @@ class SwarmTaskQueue:
             self.state_path.write_text("{}", encoding="utf-8")
 
     def _with_lock(self, fn):
-        """Run `fn(tasks_dict)` inside an exclusive OS file lock and save atomically."""
         with self.lock_path.open("a+", encoding="utf-8") as lock_file:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
             try:
                 raw = json.loads(self.state_path.read_text(encoding="utf-8"))
                 tasks = {tid: Task(**data) for tid, data in raw.items()}
                 result = fn(tasks)
-                # Write to temp file and rename for crash-safe atomic persistence
                 tmp = self.state_path.with_suffix(".tmp")
-                tmp.write_text(
-                    json.dumps({k: asdict(v) for k, v in tasks.items()}, indent=2),
-                    encoding="utf-8",
-                )
+                tmp.write_text(json.dumps({k: asdict(v) for k, v in tasks.items()}, indent=2), encoding="utf-8")
                 tmp.replace(self.state_path)
                 return result
             finally:
@@ -417,38 +276,27 @@ class SwarmTaskQueue:
         self._with_lock(_op)
 
     def claim_next(self, worker_id: str) -> Optional[Task]:
-        """Atomically claim the first unblocked pending task for `worker_id`."""
         now = time.time()
-
         def _op(tasks: dict[str, Task]) -> Optional[Task]:
             for task in tasks.values():
                 if task.status != "pending":
                     continue
-                deps_done = all(
-                    dep in tasks and tasks[dep].status == "completed"
-                    for dep in task.blocked_by
-                )
-                if deps_done:
-                    task.status = "in_progress"
-                    task.owner = worker_id
+                if all(dep in tasks and tasks[dep].status == "completed" for dep in task.blocked_by):
+                    task.status, task.owner = "in_progress", worker_id
                     task.attempt += 1
                     task.lease_expires_at = now + self.lease_seconds
                     return task
             return None
-
         return self._with_lock(_op)
 
     def renew_lease(self, task_id: str, worker_id: str) -> bool:
-        """Heartbeat called by the worker's harness during active tool execution."""
         now = time.time()
-
         def _op(tasks: dict[str, Task]) -> bool:
             t = tasks.get(task_id)
             if t and t.status == "in_progress" and t.owner == worker_id:
                 t.lease_expires_at = now + self.lease_seconds
                 return True
             return False
-
         return self._with_lock(_op)
 
     def complete_task(self, task_id: str, worker_id: str, handoff_note: str) -> None:
@@ -456,57 +304,43 @@ class SwarmTaskQueue:
             t = tasks[task_id]
             if t.owner != worker_id:
                 raise PermissionError(f"{worker_id} does not own {task_id} (owner: {t.owner})")
-            t.status = "completed"
-            t.lease_expires_at = 0.0
-            t.handoff_note = handoff_note
+            t.status, t.lease_expires_at, t.handoff_note = "completed", 0.0, handoff_note
         self._with_lock(_op)
 
     def watchdog_sweep(self) -> dict[str, list[str]]:
-        """Reclaim expired leases and report failed or globally stalled tasks."""
         now = time.time()
-
         def _op(tasks: dict[str, Task]) -> dict[str, list[str]]:
             requeued, failed = [], []
             for t in tasks.values():
                 if t.status == "in_progress" and t.lease_expires_at < now:
+                    t.owner = None
                     if t.attempt >= t.max_attempts:
-                        t.status = "failed"
-                        t.owner = None
-                        failed.append(t.id)
+                        t.status = "failed"; failed.append(t.id)
                     else:
-                        t.status = "pending"
-                        t.owner = None
-                        requeued.append(t.id)
-            # Detect global deadlock: unfinished tasks exist, but none are active or claimable
+                        t.status = "pending"; requeued.append(t.id)
             active = [t.id for t in tasks.values() if t.status == "in_progress"]
             claimable = [
                 t.id for t in tasks.values()
-                if t.status == "pending"
-                and all(tasks[d].status == "completed" for d in t.blocked_by if d in tasks)
+                if t.status == "pending" and all(tasks[d].status == "completed" for d in t.blocked_by if d in tasks)
             ]
             remaining = [t.id for t in tasks.values() if t.status in ("pending", "in_progress")]
             stalled = remaining if (remaining and not active and not claimable) else []
             return {"requeued": requeued, "failed": failed, "stalled": stalled}
-
         return self._with_lock(_op)
 
     @staticmethod
     def _has_cycle(tasks: dict[str, Task]) -> bool:
         visiting, visited = set(), set()
-
         def dfs(tid: str) -> bool:
             if tid in visiting:
                 return True
             if tid in visited or tid not in tasks:
                 return False
             visiting.add(tid)
-            for dep in tasks[tid].blocked_by:
-                if dfs(dep):
-                    return True
-            visiting.remove(tid)
-            visited.add(tid)
+            if any(dfs(dep) for dep in tasks[tid].blocked_by):
+                return True
+            visiting.remove(tid); visited.add(tid)
             return False
-
         return any(dfs(tid) for tid in tasks)
 
 
@@ -519,28 +353,21 @@ if __name__ == "__main__":
     t = queue.claim_next("coord")
     assert t and t.id == "t1"
     queue.complete_task("t1", "coord", "Exported CheckoutPayload in shared/types.ts")
-
-    # Now both workers can claim non-overlapping tasks concurrently!
-    w1_task = queue.claim_next("worker-backend")
-    w2_task = queue.claim_next("worker-frontend")
-    print("Claimed:", w1_task.id if w1_task else None, w2_task.id if w2_task else None)
-
-    # Simulate worker crash -> lease expires -> watchdog reclaims automatically
+    w1, w2 = queue.claim_next("worker-backend"), queue.claim_next("worker-frontend")
+    print("Claimed:", w1.id if w1 else None, w2.id if w2 else None)
     time.sleep(0.15)
     print("Watchdog sweep:", queue.watchdog_sweep())
 ```
-
-Look how little code it takes to eliminate the three nastiest swarm bugs (double-claiming, cyclic deadlocks, and crashed-worker lock leaks) deterministically, without asking an LLM to "remember" who owns what.
 
 ---
 
 ## 8. Key Takeaways & Quick Self-Check
 
-- **Choose the simplest topology that fits:** Coordinator–Worker for breadth-first fan-out, Pipeline for clean staged handoffs, Shared Board for cross-layer collaboration, and Generator–Evaluator to defeat self-evaluation bias.
-- **Shard writes strictly:** Lock shared contracts *before* parallel workers start, assign disjoint file globs, and enforce write boundaries in harness code, not just prompt prose.
-- **Keep shared state outside chat:** Use a dependency-aware (DAG), atomically locked task queue with time-bounded leases and disk-backed handoff artifacts.
-- **Detect stalls and shut down gracefully:** Distinguish zero-cost idle workers from wedged or deadlocked ones, and always drain, commit, and merge worktrees before tearing down workers.
-- **Respect swarm economics:** Multi-agent swarms can deliver huge wins on breadth-first or cleanly shardable work, but carry a 3×–15× token multiplier and severe context-fragmentation risks on tightly coupled edits. When in doubt, prefer **single writer + parallel read-only helpers**.
+- **Choose the simplest topology that fits:** Coordinator–Worker for breadth-first fan-out, Pipeline for staged handoffs, Shared Board for cross-layer work, Generator–Evaluator to kill self-evaluation bias.
+- **Shard writes strictly:** Lock shared contracts upfront, assign disjoint file globs, and enforce ownership deterministically in harness code.
+- **Externalize shared state:** Use a dependency-aware DAG task queue with atomic claims, time-bounded leases, and disk-backed handoffs.
+- **Monitor stalls & shut down gracefully:** Distinguish healthy idle workers from wedged/deadlocked ones, and always drain → commit → merge before tearing down worktrees.
+- **Respect swarm economics:** Prefer **single writer + parallel read-only helpers** unless clean write sharding justifies a 3×–15× token multiplier.
 
 ### Quick Self-Check
 
