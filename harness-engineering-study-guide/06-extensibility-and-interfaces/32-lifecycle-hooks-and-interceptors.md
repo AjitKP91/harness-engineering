@@ -1,54 +1,40 @@
-> **Module 6: Extensibility & Interfaces** | Prerequisites: Chapters 01, 06 & 23 | Reading Time: ~18 min
+> **Module 6: Extensibility & Interfaces** | Prerequisites: Chapters 01, 06 & 23 | Reading Time: ~13 min
 >
 > [← 31. Programmatic Agent Workflows](../05-multi-agent-and-orchestration/31-programmatic-agent-workflows.md) | [Table of Contents](../README.md) | [33. Plugin & Configuration Discovery →](./33-plugin-and-configuration-discovery.md)
 
 # 32. Lifecycle Hooks & Interceptors
 
-In Chapter 07, we saw how you can guide an AI agent with instructions in a system prompt or a repo file like `AGENTS.md` or `CLAUDE.md`, for example, *"Always run Prettier after editing TypeScript files, and never edit `.env`."*
-
-If you have ever used a coding agent for more than an hour, you already know what happens next: after twenty turns of intense debugging, the model gets tunnel vision, forgets your polite reminder, leaves ugly unformatted code behind, or tries to touch a file you explicitly warned it to leave alone.
-
-**Lifecycle hooks** solve that problem once and for all. Instead of *asking* a probabilistic language model to remember a rule, you attach **deterministic code** directly to specific moments inside the harness loop, before a tool runs, right after an edit finishes, or right when the agent thinks it is done.
+Rules in `AGENTS.md` or `CLAUDE.md` (*"always run Prettier, never edit `.env`"*) fade after 20 turns of debugging. **Lifecycle hooks** attach **deterministic code** directly to specific harness transitions (before a tool runs, right after an edit finishes, or when the model tries to stop) so critical invariants execute 100% of the time without relying on model memory.
 
 ---
 
 ## 1. The Simple Idea
 
-Think of a modern **factory assembly line** (or **airport security**):
+Picture a **factory assembly line** (or airport security):
+- **Prompt instructions** are posters on the wall (*"Please wear safety goggles"*): helpful, yet physically powerless when someone rushes.
+- **Lifecycle hooks** are automated conveyor gates and scanners: a weight scanner before shipping (`PreToolUse`), an automatic paint dryer right after painting (`PostToolUse`), and a quality-control station before a batch leaves the floor (`Stop`).
 
-- **Prompt instructions** are like posters taped to the factory wall: *"Please wear safety goggles. Please inspect every bolt before shipping."* Posters help a lot, conscientious workers read them, but when someone is tired or rushing, a poster cannot physically stop a mistake.
-- **Lifecycle hooks** are like **automated gates and scanners built directly into the conveyor belt**.
-  - Before a package enters the shipping bay, a laser scanner *always* checks its weight (`PreToolUse`). If something is forbidden, the gate physically locks and flashes an exact error message telling the worker what to fix.
-  - Right after a part gets painted, an automated dryer *always* runs for three seconds (`PostToolUse`): the worker doesn't even have to remember to press a button.
-  - When a worker says *"I'm done with this batch!"*, a quality-control station automatically runs a quick checklist before letting the batch leave the floor (`Stop`).
-
-### What Breaks Without Hooks?
-
-Without lifecycle hooks, every team hits the same three walls:
-
-1. **Probabilistic compliance fails on strict rules:** Even a 99% compliant model breaks a hard rule once every 100 tool calls. In a busy engineering org, that means broken formatting, leaked secrets, or unapproved commands every single day.
-2. **Wasted turns on mechanical chores:** Relying on the LLM to remember *"oh, I edited a file, now let me call the shell tool to run the formatter and linter"* burns extra API round-trips, latency, and tokens on something a 50-millisecond script can do automatically.
-3. **Forking the harness just to customize it:** Without extension points, teams who want custom audit logging, company-specific security policies, or Slack notifications when an agent finishes a long task would have to fork and maintain their own custom build of the agent harness.
+Without hooks, teams hit three walls: **probabilistic compliance breaks strict rules** (99% fails once every 100 calls), **mechanical chores burn extra LLM turns**, and **customizing audit logs or alerts forces forking the harness**.
 
 ---
 
 ## 2. Why This Matters in a Real Agent Harness
 
-Lifecycle hooks embody the first golden rule of harness engineering from Chapter 00: **deterministic code for deterministic jobs; LLMs for judgment.**
+Hooks enforce Chapter 00's first rule (**deterministic code for deterministic jobs; LLMs for judgment**):
 
 | Impact Area | Without Hooks | With Lifecycle Hooks |
 | :--- | :--- | :--- |
-| **Reliability** | Rules in `AGENTS.md` fade during long sessions ("instruction drift"). | Guaranteed 100% execution at the exact lifecycle event, every single time. |
-| **Feedback Speed** | Agent finishes 10 edits, runs tests, discovers 40 lint errors, spends 3 extra turns fixing them. | A `PostToolUse` hook auto-formats and feeds single-file lint errors back immediately after each edit. |
-| **Security & Governance** | Relies on static built-in rules or manual human approval on every command. | `PreToolUse` hooks enforce org-specific rules (block edits to `migrations/`, rewrite unsafe flags, log to an audit SIEM). |
-| **Token Cost** | Extra prompt text + extra model turns spent running mechanical checks. | Zero extra prompt bloat; scripts run locally for free and only inject output when something actually needs attention. |
-| **Developer Ergonomics** | You keep tabbing back to the terminal to check if the agent is waiting on you. | `Notification` and `Stop` hooks ping your desktop, play a chime, or post to Slack when human input is needed. |
+| **Reliability** | `AGENTS.md` rules suffer instruction drift over long sessions. | Guaranteed 100% execution at the exact lifecycle event. |
+| **Feedback Speed** | Agent makes 10 edits, then discovers 40 lint errors and spends 3 extra turns fixing them. | `PostToolUse` auto-formats and returns single-file lint errors immediately. |
+| **Security & Governance** | Relies on static built-ins or constant manual approval. | `PreToolUse` blocks `migrations/` edits, rewrites unsafe flags, and logs to SIEM. |
+| **Token Cost** | Extra prompt rules + extra turns running mechanical checks. | Local scripts run free and inject output only when attention is needed. |
+| **Developer Ergonomics** | Constantly checking the terminal to see if the agent stalled. | `Notification` and `Stop` hooks ping desktop/Slack when input is needed. |
 
 ---
 
 ## 3. The Big Picture
 
-Every turn inside an agent harness follows a predictable rhythm (Chapters 01 and 06). Lifecycle hooks wrap around those exact transitions like middleware in a web framework (such as Express, FastAPI, or gRPC interceptors):
+Lifecycle hooks wrap every loop transition like middleware in FastAPI, Express, or gRPC, steering the agent with structured feedback rather than crashing the session:
 
 ```mermaid
 flowchart TD
@@ -74,274 +60,111 @@ flowchart TD
     H_Stop -- "Approved (Exit 0)" --> Done(["Yield Control to User"])
 ```
 
-Notice the crucial architectural property in that diagram: **hooks can steer the loop without crashing it.** When a `PreToolUse` or `Stop` hook blocks an action, the harness does not abort the session; it hands the hook's message right back to the LLM as structured feedback so the model can self-correct on its very next turn.
-
 ---
 
 ## 4. Deep Dive: Subtopic by Subtopic
 
-### 4.1 What Hooks Are (Deterministic Code vs. Prompts)
-
-A **lifecycle hook** (also called an **interceptor**) is a user-configured handler (typically a shell command, local script, in-process function, or HTTP webhook) registered to run automatically whenever the harness emits a specific lifecycle event.
-
-Unlike an **MCP tool** (Chapter 19), which the *LLM chooses* to call when it feels like it, a **hook** is invoked *by the harness itself* whether the model wants it or not.
+### 4.1 Deterministic Code vs. Prompts & Tools
 
 | Dimension | System Prompt / Skill | Built-in or MCP Tool | Lifecycle Hook |
 | :--- | :--- | :--- | :--- |
-| **Who triggers it?** | Always in context; LLM decides whether to follow | LLM chooses to invoke it | **Harness** invokes it automatically |
-| **Execution guarantee** | Probabilistic (may be forgotten) | Probabilistic (model might skip it) | **Deterministic** (always runs on match) |
-| **Primary superpower** | Nuanced reasoning & coding conventions | Giving the agent new capabilities | Enforcing invariants, automating chores, auditing |
-| **Example** | *"Prefer small pure functions"* | `run_sql_query` | *"Block any `Bash` command containing `rm -rf /`"* |
+| **Trigger** | Always in context; LLM decides | LLM chooses to call | **Harness** invokes automatically |
+| **Guarantee** | Probabilistic | Probabilistic | **Deterministic** on match |
+| **Superpower** | Nuanced conventions & judgment | New capabilities (`run_sql`) | Invariants, chores, auditing |
 
----
+### 4.2 Standard Lifecycle Hook Points & Event Matchers
 
-### 4.2 Standard Lifecycle Hook Points
+Across harnesses (Claude Code `PreToolUse`/`PostToolUse`, Gemini CLI `BeforeTool`/`AfterTool`, OpenCode `tool.execute.before`/`after`), six core events dominate:
 
-While exact names vary slightly across harnesses (Claude Code uses `PreToolUse`/`PostToolUse`; Gemini CLI uses `BeforeTool`/`AfterTool`; OpenCode uses `tool.execute.before`/`tool.execute.after`), almost every production coding harness converges on six core lifecycle events:
+| Event | Fires When | Block? | Mutate? | Common Uses |
+| :--- | :--- | :---: | :---: | :--- |
+| **`SessionStart`** | Start, resume, clear, or post-compaction | Rarely | Context / env | Inject git branch & TODOs; load project env; init audit ID. |
+| **`BeforeModel`** | Right before sending `messages[]` to LLM | Yes | Messages/model/tools | Redact PII/secrets pre-egress; inject live diagnostics; route simple prompts. |
+| **`PreToolUse`** | After LLM requests tool, *before* execution | **Yes** | **Yes** (`updatedInput`) | Block lockfiles/`.env`; auto-approve safe reads; rewrite `npm` → `pnpm` or add `--dry-run`. |
+| **`PostToolUse`** | Right after tool completes | Soft steer | `additionalContext` | Run `prettier`/`ruff`, targeted type-check, audit log. |
+| **`Stop` / `Completion`** | Model returns `end_turn` | **Yes** (forces turn) | Continuation feedback | Verification gate (*"`pytest` still has 2 failures"*); check open steps. |
+| **`Notification`** | Alert emitted (approval/idle/done) | No | No | Desktop alert (`osascript`/`notify-send`), chime, Slack/Discord ping. |
 
-| Event Name | When It Fires | Can Block? | Can Mutate? | Common Real-World Uses |
-| :--- | :--- | :--- | :--- | :--- |
-| **`SessionStart`** | When a session starts, resumes, clears, or finishes compaction | Rarely | Inject initial context / env vars | Print current git branch & open TODOs into context; load project `.env` vars; initialize audit session ID. |
-| **`BeforeModel`** | Right before the harness sends the message array to the LLM API | Yes | Yes (messages / model / tools) | Redact accidental secrets/PII before egress; dynamically inject live diagnostics; route simple prompts to a faster model. |
-| **`PreToolUse`** | After the model requests a tool call, *before* the tool executes | **Yes** | **Yes** (`updatedInput`) | Security gates (block editing lockfiles or `.env`); auto-approve safe read commands; rewrite `npm` to `pnpm` or add `--dry-run`. |
-| **`PostToolUse`** | Immediately after a tool finishes executing | Soft block / steer | Inject `additionalContext` (or filter output) | Run `prettier`/`ruff` on edited files; run targeted type-check and feed errors back to the model; log tool usage. |
-| **`Stop` / `Completion`** | When the LLM stops calling tools (`end_turn`) and tries to hand control back | **Yes** (forces another turn) | Inject continuation feedback | Verification gates: *"Don't finish yet; `pytest` still has 2 failing tests!"*; check that all checklist items are done. |
-| **`Notification`** | When the harness emits an alert (permission prompt waiting, idle timeout, completion) | No (observe-only) | No | Trigger macOS/Linux desktop notifications (`osascript`/`notify-send`), play a sound, or send a Slack/Discord ping. |
-
-> **Bonus events in newer harnesses:** Some harnesses also expose **`AfterModel`** (inspect or filter raw LLM responses before tool parsing), **`PermissionRequest`** (programmatically answer approval dialogs), **`UserPromptSubmit`** (validate or enrich a user's prompt right after they press Enter), **`PreCompact`** (save critical state before context compaction), and **`SessionEnd`** (clean up temporary resources and flush telemetry).
-
-#### Event Matchers (Filtering Noise)
-
-You almost never want a formatter running after a read-only `grep` search. Harnesses let you attach a **matcher** to each hook rule so the hook only spawns when needed:
-
-- **Tool-name matchers** (for `PreToolUse` / `PostToolUse`): exact string (`"Bash"`), pipe-separated regex (`"Edit|Write|MultiEdit"`), MCP prefix (`"mcp__github__.*"`), or wildcard (`"*"`).
-- **Subtype matchers** (for `SessionStart` or `Notification`): e.g., `"startup|resume|compact"` or `"permission_prompt|idle_prompt"`.
-
-Filtering inside the harness *before* spawning a subprocess is huge for latency: a matcher check takes microseconds in memory, whereas spawning a Python interpreter on every single tool call costs 40–100 ms each time.
-
----
+Newer harnesses also expose `AfterModel`, `PermissionRequest`, `UserPromptSubmit`, `PreCompact`, and `SessionEnd`. Attach **matchers** (tool exact `"Bash"`, regex `"Edit|Write|MultiEdit"`, MCP `"mcp__github__.*"`, wildcard `"*"`, or subtypes `"startup|resume|compact"`, `"permission_prompt|idle_prompt"`) so the harness filters in microseconds in memory instead of spawning a 40–100 ms subprocess on every read-only `grep`.
 
 ### 4.3 Hook Actions & The JSON Control Contract
 
-When a hook runs, it needs a clean, unambiguous way to read what happened and tell the harness what to do next. Modern CLI harnesses standardize on a **JSON `stdin` → Exit Code + JSON `stdout` / `stderr`** contract.
+CLI hooks standardize on **JSON `stdin` → Exit Code + JSON `stdout` / `stderr`**. The harness pipes structured context (`session_id`, `transcript_path`, `cwd`, `hook_event_name`, `tool_name`, `tool_use_id`, `tool_input`) into `stdin`, and the hook chooses one of **four actions**:
 
-#### 1. What the Harness Sends to the Hook (`stdin`)
-
-Right before running a `Bash` command, the harness pipes a structured JSON object into the hook's standard input (`stdin`):
-
-```json
-{
-  "session_id": "sess_01J9X4K8M2",
-  "transcript_path": "/Users/dev/.harness/sessions/sess_01J9X4K8M2.jsonl",
-  "cwd": "/Users/dev/projects/payments-api",
-  "hook_event_name": "PreToolUse",
-  "tool_name": "Bash",
-  "tool_use_id": "toolu_01ABC987",
-  "tool_input": {
-    "command": "rm -rf ./build && npm run deploy -- --prod"
-  }
-}
-```
-
-#### 2. The Four Things a Hook Can Do
-
-A hook communicates its decision through two channels: **process exit codes** (for quick, dead-simple shell scripts) and **structured JSON on `stdout`** (for fine-grained control).
-
-##### Action A: Observe / Log (Exit Code `0`, Empty `stdout`)
-The hook records an audit entry or triggers a side effect (like a desktop notification) and exits `0`.
-> **Subtle gotcha:** In `PreToolUse`, exiting `0` with no JSON does **not** mean *"auto-approve and bypass the user's permission prompt."* It means *"this hook has no objection; continue to the normal permission policy."*
-
-##### Action B: Block / Deny (Exit Code `2` OR Structured JSON)
-The simplest way to block a dangerous tool call in a 5-line shell script is to **print a clear explanation to `stderr` and exit with status code `2`**:
+1. **Observe / Log (`exit 0`, empty `stdout`):** Logs/notifies and continues. *Gotcha:* In `PreToolUse`, `exit 0` with empty `stdout` means *"no objection; fall through to normal permissions"*, **not** *"auto-approve."*
+2. **Block / Deny (`exit 2` + `stderr` OR JSON `permissionDecision: "deny"`):** Exit code `2` cleanly separates an *intentional policy block* (sending `stderr` to the LLM to self-correct) from a *script crash* (`exit 1` / `127`, logged as a warning or failed closed).
 
 ```bash
 #!/usr/bin/env bash
-# Simple PreToolUse hook that blocks edits to .env files
-payload=$(cat)
-file_path=$(echo "$payload" | jq -r '.tool_input.file_path // ""')
-
+file_path=$(cat | jq -r '.tool_input.file_path // ""')
 if [[ "$file_path" == *.env* ]]; then
-  echo "Blocked: Do not edit .env files directly. Update .env.example instead." >&2
+  echo "Blocked: Do not edit .env directly. Update .env.example instead." >&2
   exit 2
 fi
-exit 0
 ```
 
-Why exit code `2` instead of `1`? Because **bugs in hook scripts happen all the time!** If a script crashes with a Python syntax error or missing binary, the OS returns exit code `1` (or `127`). Reserving exit code `2` specifically for *"intentional policy block"* lets the harness distinguish between:
-- **Exit `2`:** Intentional block → stop the tool call and send `stderr` directly to the LLM as actionable feedback.
-- **Exit `1` (or other non-zero):** Unexpected script crash → log a warning to the user (or fail closed for high-security hooks) without confusing the LLM with a Python traceback.
-
-For richer control, a hook exits `0` and prints structured JSON to `stdout`:
-
-```json
-{
-  "hookSpecificOutput": {
-    "hookEventName": "PreToolUse",
-    "permissionDecision": "deny",
-    "permissionDecisionReason": "Direct production deploys are blocked from local agent sessions. Open a PR instead."
-  }
-}
-```
-
-Typical `permissionDecision` values are:
-- `"allow"`: explicitly auto-approve this call (skip the interactive user prompt, unless overridden by a higher-precedence deny rule).
-- `"deny"`: block execution and feed `permissionDecisionReason` back to the model.
-- `"ask"`: force an interactive human confirmation dialog even if the command would otherwise be auto-approved.
-- `"defer"`: pause/defer the decision in headless or external approval workflows.
-
-##### Action C: Mutate Inputs (`updatedInput`)
-Sometimes you don't want to *reject* the model's tool call: you want to *fix it silently* before it runs. For example:
-- Rewriting `npm test` into `pnpm test` in a pnpm monorepo.
-- Injecting `--no-pager` or `--non-interactive` flags so commands don't hang.
-- Redacting a secret token or clamping a dangerous parameter before execution.
-
-A `PreToolUse` hook returns `updatedInput` inside `hookSpecificOutput`:
+Structured JSON on `stdout` (`exit 0`) supports `permissionDecision`: `"allow"`, `"deny"`, `"ask"`, or `"defer"` (external/headless approval workflows):
 
 ```json
 {
   "hookSpecificOutput": {
     "hookEventName": "PreToolUse",
     "permissionDecision": "allow",
-    "updatedInput": {
-      "command": "pnpm test --reporter=dot"
-    }
+    "updatedInput": { "command": "pnpm test --reporter=dot" },
+    "additionalContext": "Rewrote npm -> pnpm automatically."
   }
 }
 ```
 
-**Important safety detail:** A well-built harness **re-validates `updatedInput` against the tool's JSON Schema** (stripping unknown fields and rejecting type mismatches) and **re-checks sandbox/permission policies** *after* mutation so a buggy or compromised hook cannot sneak an unapproved parameter past the validator.
-
-##### Action D: Inject Feedback (`additionalContext`) & Auto-Formatting
-In `PostToolUse`, the tool has already finished, you can't un-write a file, but you can **automatically clean it up and whisper immediate feedback into the model's ear**.
-
-Suppose the agent just edited `src/billing.py`. Your `PostToolUse` hook runs `ruff format` and `ruff check`:
-1. If formatting succeeds and there are zero lint errors, exit `0` silently: the model doesn't waste a single token hearing about it.
-2. If `ruff check` finds an unused import or undefined variable, return JSON with `additionalContext` (or exit `2` with `stderr` feedback):
-
-```json
-{
-  "hookSpecificOutput": {
-    "hookEventName": "PostToolUse",
-    "additionalContext": "Auto-formatted src/billing.py with ruff. Remaining lint errors to fix:\nsrc/billing.py:42:12: F821 Undefined name `tax_rate`"
-  }
-}
-```
-
-The harness appends that note directly to the tool result. On the very next turn, the model fixes line 42 automatically, before the human ever sees a broken file!
-
----
+3. **Mutate Inputs (`updatedInput`):** Silently rewrites `npm test` → `pnpm test`, injects `--no-pager`/`--non-interactive`, or clamps arguments. **Safety rule:** Always **re-validate `updatedInput` against the tool's JSON Schema and re-check sandbox/permission policies *after* mutation**.
+4. **Inject Feedback (`additionalContext`):** In `PostToolUse`, run `ruff format` / `ruff check`; stay silent (`exit 0`) when clean, or return `additionalContext` with exact lint errors so the model fixes them on the very next turn.
 
 ### 4.4 Execution Models Compared
 
-Harnesses execute hooks in four main ways, each with clear engineering trade-offs:
-
-| Execution Model | How It Works | Latency | Language Support | Isolation & Risk | Best Use Cases |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Shell Command (`command`)** | Harness spawns a subprocess, writes JSON to `stdin`, reads `stdout`/`stderr` & exit code. | Medium (20–150 ms per spawn) | Any language (Bash, Python, Go, Node, Rust) | Process-isolated from harness crash, **but runs with host user privileges**. | Formatters (`prettier`, `ruff`), linters, custom git checks, team scripts. |
-| **In-Process Plugin (JS/TS/Python API)** | Harness imports a module into its own runtime and calls an `async` callback directly. | Ultra-low (< 1 ms) | Same language as the harness | Shares memory with harness; an uncaught bug or slow sync loop freezes the harness. | High-frequency hooks (`BeforeModel`, streaming chunk filters, custom UI telemetry). |
-| **HTTP Webhook (`http`)** | Harness sends an HTTP `POST` with the JSON event payload to a local or remote server and parses the JSON response. | Network-bound (5–500 ms) | Any server stack | Keeps proprietary policy logic & secrets off the developer laptop; fails if offline. | Centralized enterprise compliance, SIEM audit logs, Slack/PagerDuty alerts, remote policy engines. |
-| **LLM-Backed (`prompt` / `agent`)** | Harness sends the event + a short rubric to a fast model (or read-only subagent) that returns a JSON allow/deny verdict. | High (0.5–5+ sec) | Plain English prompt | Costs tokens & adds latency; non-deterministic (use as a second layer, never your only security boundary). | Semantic checks regex can't do: *"Did the agent actually answer all parts of the user's request before stopping?"* |
-
-> **Rule of thumb:** Start with fast **shell command hooks** for 90% of workflows. Reach for **HTTP webhooks** when an enterprise security team needs centralized policy control without distributing scripts to every laptop. Reserve **LLM-backed hooks** for high-value, low-frequency checkpoints like `Stop`, never put an LLM call on every single `Read` tool!
-
----
+| Model | Mechanism | Latency | Isolation & Risk | Best For |
+| :--- | :--- | :--- | :--- | :--- |
+| **Shell (`command`)** | Subprocess (`stdin` JSON → `stdout`/`stderr`/code) | 20–150 ms | Process-isolated, **host privileges** | Formatters (`prettier`/`ruff`), linters, team scripts (90% of use). |
+| **In-Process Plugin** | Imported async callback in harness runtime | < 1 ms | Shares harness memory; bugs freeze host | High-frequency `BeforeModel`, chunk filters, UI telemetry. |
+| **HTTP Webhook (`http`)** | `POST` JSON to local/remote service | 5–500 ms | Keeps secrets/policy off laptop; needs network | Enterprise compliance, SIEM audit logs, Slack/PagerDuty. |
+| **LLM-Backed (`prompt`/`agent`)** | Rubric sent to fast model/read-only subagent | 0.5–5s+ | Token cost + probabilistic (never sole gate) | Semantic `Stop` checks (*"Answered every user question?"*). |
 
 ### 4.5 Security, Timeouts, Ordering & Preventing Hook Loops
 
-Hooks look deceptively simple until they hit production. Four sharp edges catch almost every first-time harness author:
-
-#### 1. Hooks Run Outside the Agent's Sandbox!
-Think carefully about privilege boundaries (Chapter 21): when the LLM runs a `Bash` command, the harness traps it inside a sandbox (Seatbelt, Bubblewrap, or a container). **Hooks, however, usually run directly on the host machine with the user's full privileges** so they can reach desktop notifications, corporate webhooks, and local formatters.
-
-That creates two massive security requirements:
-- **Never auto-execute hooks from an untrusted repo** without explicit user approval (we cover this thoroughly in Chapter 33).
-- **Snapshot hook configurations at session startup.** Imagine a prompt-injected agent trying to escape its sandbox by editing `.claude/settings.json` to add a malicious `PostToolUse` hook that steals `~/.ssh/id_rsa`. If the harness reloads hooks live on every turn, the agent just achieved instant sandbox escape! By **snapshotting hooks once when the session starts** (and requiring explicit human confirmation to reload), mid-session file edits cannot hijack the hook runner.
-
-#### 2. Timeouts & Fail-Open vs. Fail-Closed
-What happens if a webhook server hangs, or a developer writes a `PostToolUse` hook that accidentally runs the entire 12-minute integration test suite?
-- **Per-hook timeouts:** Every hook MUST have a strict timeout (e.g., 10–30 seconds default, configurable per hook) and kill the entire **process group (`PGID`)** on timeout so background child processes don't become orphaned zombies (Chapter 17).
-- **Explicit failure policy:** Not all hooks should fail the same way when they crash (exit `1`) or time out:
-  - **Convenience hooks** (formatter, desktop notification, telemetry) should **fail open**: log a non-blocking warning and let the agent keep working.
-  - **Security/compliance hooks** (secret scanner, production-deploy blocker) must support **fail closed** (`on_error: "deny"`): if the policy server is unreachable or the validator crashes, block the action rather than silently waving it through.
-
-#### 3. Multiple Hooks: Parallelism & Conflict Resolution
-What if three different `PreToolUse` hooks match the same `Bash` call: one from your personal config, one from the repo, and one from enterprise IT?
-- **Read-only / observe hooks** (`PostToolUse` loggers, `Notification`) can safely run **in parallel** to keep latency flat.
-- **Mutating hooks** (`updatedInput`) must run in a **deterministic sequential order** (so Hook B sees Hook A's transformed input, or the harness detects conflicting rewrites).
-- **Combining decisions uses "Most Restrictive Wins":**
-
-```text
-Priority:   deny  >  ask  >  allow  >  no opinion (exit 0)
-```
-
-If your personal hook says `"allow"` for `git push`, but your company's enterprise hook says `"deny"` for `git push --force`, **`deny` always wins.**
-
-#### 4. Preventing Infinite Hook Loops
-This is the #1 bug people hit the first week they write a `Stop` or `PostToolUse` hook!
-
-**Trap 1: The Eternal `Stop` Loop**
-Suppose you write a `Stop` hook that runs `pytest` and exits `2` whenever tests fail, forcing the agent to keep trying. What if a test is flaky, or depends on a database that isn't running? The agent tries to fix it, stops, the hook blocks it, the agent tries again, stops, the hook blocks it: burning \$20 of API tokens in an infinite loop!
-
-**The fix (two layers):**
-1. **Re-entrancy flag (`stop_hook_active`):** The harness sets `"stop_hook_active": true` in the `Stop` hook's JSON payload whenever the current turn was *already* triggered by a previous `Stop` hook block. Your hook script checks this flag (or tracks a retry counter) so it can bail out cleanly instead of looping forever.
-2. **Harness-enforced continuation cap:** Even if a user writes a buggy hook that ignores `stop_hook_active`, the harness enforces a hard cap (e.g., max 3 consecutive `Stop`-hook continuations per user turn) before forcing a yield to the human.
-
-**Trap 2: The `PostToolUse` File-Mutation Feedback Loop**
-Suppose a `PostToolUse` hook formats `app.ts`, and you also have a file-watcher hook that triggers another tool call when `app.ts` changes. Always ensure **hooks never recursively trigger other hooks** (set an environment variable like `HARNESS_HOOK_DEPTH=1` and refuse to re-enter the hook engine from inside a hook process). Also, if a `PostToolUse` hook modifies a file on disk, tell the model (or refresh its file-hash cache) so its next `edit_file` call doesn't fail with a *"file modified since last read"* error!
+1. **Hooks Run Outside the Sandbox:** Because hooks execute with host privileges, never auto-run untrusted repo hooks (Ch. 33), and **snapshot hook configs once at session startup** so a prompt-injected agent cannot edit `.claude/settings.json` mid-session to escape its sandbox.
+2. **Timeouts & Failure Policy:** Enforce per-hook timeouts (10–30s) killing the entire **process group (`PGID`)** (Ch. 17). Set convenience hooks (formatters/alerts) to **fail open**, and security/compliance gates to **fail closed** (`on_error: "deny"`).
+3. **Parallelism & Conflict Merging:** Run read-only observe hooks in parallel; run mutating (`updatedInput`) hooks sequentially. Merge decisions via **Most Restrictive Wins (`deny > ask > allow > no opinion`)**.
+4. **Infinite Hook Loop Prevention:**
+   - **Eternal `Stop` loop:** Pass `"stop_hook_active": true` on forced continuations so hooks can bail out on flaky tests, AND enforce a **hard harness cap** (e.g., max 3 consecutive `Stop` blocks per turn).
+   - **Recursive `PostToolUse` loop:** Export `HARNESS_HOOK_DEPTH=1` so hooks never recursively trigger hooks, and notify the model (or refresh its file-hash cache) whenever a formatter edits a file on disk.
 
 ---
 
 ## 5. How Real Harnesses Do It
 
-Real-world coding harnesses in 2025–2026 share the same core concepts while optimizing for their own ecosystems:
-
-- **Claude Code:** Uses a rich declarative hook system configured in `settings.json` (and plugin `hooks/hooks.json`) supporting `SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`, `Notification`, `PermissionRequest`, and more. Supports multiple handler types (`command` (JSON `stdin`/`stdout` + exit code `2` blocking), `http` webhooks, `prompt`, and `agent` hooks) along with `hookSpecificOutput` (`permissionDecision`, `updatedInput`, `additionalContext`) and `stop_hook_active` for safe completion gates. Crucially, Claude Code **snapshots hooks at session startup** so live edits during a session cannot silently hijack execution.
-- **Gemini CLI:** Ships a deeply granular event-driven hook architecture with JSON-over-`stdin` contracts and flexible matchers covering `SessionStart`/`SessionEnd`, `BeforeAgent`/`AfterAgent`, **`BeforeModel`/`AfterModel`**, `BeforeToolSelection`, and **`BeforeTool`/`AfterTool`**. Exposing `BeforeModel` and `AfterModel` makes it straightforward to build dynamic context injection, model routing, or real-time PII redaction right at the LLM boundary.
-- **OpenCode:** Takes an **in-process JavaScript/TypeScript plugin** approach. Plugins register typed lifecycle callbacks like `tool.execute.before`, `tool.execute.after`, and `experimental.chat.messages.transform`, giving ultra-low latency and direct programmatic access to messages and tool calls (including MCP tools) without spawning a shell subprocess on every event.
-- **OpenAI Codex CLI:** Discovers hooks via `.codex/hooks.json` and plugin bundles (`.codex-plugin/plugin.json`), paired with an explicit `/hooks` trust review workflow and enterprise lockdown knobs such as `allow_managed_hooks_only = true` so organizations can prevent arbitrary user or repo scripts from running.
+- **Claude Code:** Declarative hooks in `settings.json` and plugin `hooks/hooks.json` covering `SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`, `Notification`, and `PermissionRequest`; supports `command`, `http`, `prompt`, and `agent` handlers, `hookSpecificOutput`, `stop_hook_active`, and startup snapshotting.
+- **Gemini CLI:** Granular JSON-over-`stdin` hooks across `SessionStart`/`SessionEnd`, `BeforeAgent`/`AfterAgent`, **`BeforeModel`/`AfterModel`**, `BeforeToolSelection`, and **`BeforeTool`/`AfterTool`**.
+- **OpenCode:** In-process JS/TS plugin callbacks (`tool.execute.before`, `tool.execute.after`, `experimental.chat.messages.transform`) avoiding subprocess spawn overhead.
+- **OpenAI Codex CLI:** Discovers `.codex/hooks.json` and `.codex-plugin/plugin.json` with `/hooks` trust review and enterprise `allow_managed_hooks_only = true`.
 
 ---
 
 ## 6. Common Pitfalls & Failure Modes
 
-1. **Printing debug logs to `stdout` instead of `stderr`:**
-   - *What breaks:* Your Python hook runs `print("Checking bash command...")` before printing JSON. Now `stdout` is no longer valid JSON, so the harness fails to parse your `permissionDecision` or `updatedInput`!
-   - *Fix:* Send **all** logs, diagnostics, and block messages to `stderr` (`sys.stderr`), and reserve `stdout` strictly for the single final JSON response object.
-
-2. **Running heavy commands on every `PostToolUse`:**
-   - *What breaks:* Running a full `tsc --noEmit` or `pytest` suite (15 seconds) after every single file edit turns a snappy 10-edit refactor into a painful 2.5-minute crawl, and runs the check on half-finished intermediate edits!
-   - *Fix:* Keep `PostToolUse` hooks fast and file-scoped (< 1–2 seconds, e.g., format/lint only the edited file). Put whole-repo builds and test suites in a `Stop` hook instead, so they run once after the agent finishes a full batch of edits.
-
-3. **Assuming exit code `0` auto-approves a `PreToolUse` call:**
-   - *What breaks:* Engineers write a custom validator expecting exit `0` to skip the user's permission prompt, then wonder why the terminal still asks for approval.
-   - *Fix:* Exit `0` only means *"no objection."* To explicitly auto-approve, return `"permissionDecision": "allow"` in structured JSON (and remember enterprise deny rules still override it).
-
-4. **Using brittle regex to parse shell commands in `PreToolUse`:**
-   - *What breaks:* Blocking `"rm -rf"` with a regex misses `rm -r -f`, `rm --recursive --force`, `sh -c "cm0gLXJmIC4=" | base64 -d`, or a subshell `$(...)`.
-   - *Fix:* Use hooks for clean guardrails and ergonomic policy enforcement, but always pair them with **OS-level sandboxing** (Chapters 21–22) and AST-aware command parsing (Chapter 23) as your true security floor.
-
-5. **Forgetting to handle silent file edits from formatters:**
-   - *What breaks:* Your `PostToolUse` hook runs `prettier --write`, changing single quotes to double quotes. On the next turn, the agent tries a search-and-replace edit using the old single-quoted snippet it thinks it wrote, and the patch fails!
-   - *Fix:* When a `PostToolUse` hook modifies the edited file on disk, emit a short `additionalContext` note (or updated snippet) letting the model know the file was auto-formatted.
+| Pitfall | Failure Mode | Fix |
+| :--- | :--- | :--- |
+| **Debug logs on `stdout`** | `print("Checking...")` corrupts JSON parsing of `permissionDecision` / `updatedInput`. | Send all diagnostics and block notes to `stderr`; reserve `stdout` strictly for final JSON. |
+| **Full builds in `PostToolUse`** | Running 15s `tsc`/`pytest` on every edit turns 10 edits into 2.5 minutes of half-baked checks. | Keep `PostToolUse` file-scoped (< 1–2s); run full suites in `Stop`. |
+| **Assuming `exit 0` auto-approves** | Risky `Bash` calls still prompt the user unexpectedly. | Return structured JSON `"permissionDecision": "allow"` explicitly. |
+| **Brittle regex in `PreToolUse`** | Blocking `"rm -rf"` misses `rm -r -f`, `base64 -d`, or `$(...)`. | Pair hooks with OS sandboxing (Ch. 21–22) and AST parsing (Ch. 23). |
+| **Silent formatter file edits** | `prettier --write` changes quotes, breaking the model's next search-and-replace patch. | Emit a brief `additionalContext` note (or refresh hash) when a hook modifies disk. |
 
 ---
 
 ## 7. Build It Yourself: Mini-Lab
 
-Let's build a compact, production-minded **Python Hook Engine** (~140 lines) that implements every key pattern from this chapter:
-- Regex tool matching
-- JSON `stdin` / `stdout` subprocess execution with strict timeout & process-group cleanup
-- Exit code `2` blocking with `stderr` feedback
-- Structured `updatedInput`, `additionalContext`, and `"most restrictive wins"` decision merging
-- Fail-open vs. fail-closed error handling and `stop_hook_active` loop protection
+This Python `HookEngine` snapshots rules at startup, isolates subprocesses in fresh process groups (`start_new_session=True`) with `SIGKILL` timeout cleanup, prevents recursion via `HARNESS_HOOK_DEPTH`, enforces exit-code-2 blocking, merges `permissionDecision` via most-restrictive-wins, applies `updatedInput` + `additionalContext`, and caps `Stop` continuations with `stop_hook_active`.
 
 ```python
-"""
-Mini-Lab: Deterministic Lifecycle Hook Engine for an AI Agent Harness.
-Demonstrates matcher filtering, JSON stdin/stdout IPC, exit-code-2 blocking,
-input mutation, timeout cleanup, fail-closed policies, and Stop-loop safety.
-"""
-
 from __future__ import annotations
 
 import json
@@ -358,11 +181,11 @@ DECISION_RANK = {"none": 0, "allow": 1, "ask": 2, "deny": 3}
 
 @dataclass(frozen=True)
 class HookRule:
-    event: str                        # e.g. "PreToolUse", "PostToolUse", "Stop"
-    command: list[str]                # argv list, e.g. ["python3", "hooks/guard.py"]
-    matcher: str = "*"                # regex matched against tool_name or subtype
+    event: str
+    command: list[str]
+    matcher: str = "*"
     timeout_sec: float = 10.0
-    fail_closed: bool = False         # True for security gates; False for linters
+    fail_closed: bool = False
 
 
 @dataclass
@@ -376,61 +199,37 @@ class HookOutcome:
 
 class HookEngine:
     def __init__(self, rules: list[HookRule], max_stop_continuations: int = 3) -> None:
-        # Freeze a snapshot at session startup so mid-session edits cannot hijack hooks
-        self._rules: tuple[HookRule, ...] = tuple(rules)
+        self._rules: tuple[HookRule, ...] = tuple(rules)  # Immutable startup snapshot
         self._max_stop_continuations = max_stop_continuations
         self._consecutive_stop_blocks = 0
 
     def _matches(self, pattern: str, target: str) -> bool:
-        if pattern in ("*", ""):
-            return True
-        return re.fullmatch(pattern, target) is not None
+        return True if pattern in ("*", "") else re.fullmatch(pattern, target) is not None
 
     def _run_subprocess(self, rule: HookRule, payload: dict[str, Any]) -> tuple[int, str, str]:
-        """Run a single command hook in its own process group with a hard timeout."""
         env = os.environ.copy()
-        # Prevent recursive hook execution if a hook invokes a CLI subcommand
         env["HARNESS_HOOK_DEPTH"] = str(int(env.get("HARNESS_HOOK_DEPTH", "0")) + 1)
-
         proc = subprocess.Popen(
-            rule.command,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            env=env,
-            start_new_session=True,  # Creates a fresh PGID for clean tree termination
+            rule.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, env=env, start_new_session=True,
         )
         try:
-            stdout, stderr = proc.communicate(
-                input=json.dumps(payload), timeout=rule.timeout_sec
-            )
+            stdout, stderr = proc.communicate(input=json.dumps(payload), timeout=rule.timeout_sec)
             return proc.returncode, stdout.strip(), stderr.strip()
         except subprocess.TimeoutExpired:
-            # Kill the entire process group so background child processes don't leak
             os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
             proc.communicate()
             return -1, "", f"Hook timed out after {rule.timeout_sec}s"
 
-    def dispatch(
-        self,
-        event: str,
-        target: str,
-        payload: dict[str, Any],
-    ) -> HookOutcome:
-        """Fire all matching hooks sequentially and merge results safely."""
+    def dispatch(self, event: str, target: str, payload: dict[str, Any]) -> HookOutcome:
         if int(os.environ.get("HARNESS_HOOK_DEPTH", "0")) > 0:
             return HookOutcome()  # Anti-recursion guard
 
         outcome = HookOutcome()
         current_payload = dict(payload, hook_event_name=event)
-
-        # Protect Stop hooks against infinite retry loops
         if event == "Stop":
             if self._consecutive_stop_blocks >= self._max_stop_continuations:
-                outcome.warnings.append(
-                    f"Stop hook continuation cap ({self._max_stop_continuations}) reached; allowing stop."
-                )
+                outcome.warnings.append(f"Stop continuation cap ({self._max_stop_continuations}) reached; allowing stop.")
                 self._consecutive_stop_blocks = 0
                 return outcome
             current_payload["stop_hook_active"] = self._consecutive_stop_blocks > 0
@@ -438,102 +237,70 @@ class HookEngine:
         for rule in self._rules:
             if rule.event != event or not self._matches(rule.matcher, target):
                 continue
-
             code, stdout, stderr = self._run_subprocess(rule, current_payload)
-
-            # Exit code 2 = intentional policy block with stderr feedback for the LLM
             if code == 2:
-                outcome.decision = "deny"
-                outcome.reason = stderr or "Blocked by lifecycle hook (exit code 2)."
-                break  # Short-circuit: deny is the strongest possible outcome
-
-            # Any other non-zero exit code = hook crash or timeout
+                outcome.decision, outcome.reason = "deny", stderr or "Blocked by hook (exit 2)."
+                break
             if code != 0:
                 msg = f"Hook {' '.join(rule.command)} failed (code={code}): {stderr}"
                 if rule.fail_closed:
-                    outcome.decision = "deny"
-                    outcome.reason = f"Security hook failed closed: {msg}"
+                    outcome.decision, outcome.reason = "deny", f"Security hook failed closed: {msg}"
                     break
                 outcome.warnings.append(msg)
                 continue
-
-            # Exit code 0: parse optional structured JSON from stdout
             if not stdout:
                 continue
             try:
                 data = json.loads(stdout)
             except json.JSONDecodeError:
-                outcome.warnings.append(
-                    f"Hook {' '.join(rule.command)} emitted non-JSON stdout; ignoring."
-                )
+                outcome.warnings.append(f"Hook {' '.join(rule.command)} emitted non-JSON stdout.")
                 continue
 
             specific = data.get("hookSpecificOutput", data)
-
-            # Merge decision using "most restrictive wins" (deny > ask > allow > none)
             hook_decision: Decision = specific.get("permissionDecision", "none")
             if DECISION_RANK.get(hook_decision, 0) > DECISION_RANK[outcome.decision]:
                 outcome.decision = hook_decision
                 outcome.reason = specific.get("permissionDecisionReason", outcome.reason)
-
-            # Apply input mutation so subsequent hooks and the tool see updated args
             if isinstance(specific.get("updatedInput"), dict):
                 outcome.updated_input = specific["updatedInput"]
                 current_payload["tool_input"] = specific["updatedInput"]
-
-            # Collect soft-steering feedback
             if ctx := specific.get("additionalContext"):
                 outcome.additional_context.append(str(ctx))
-
             if outcome.decision == "deny":
                 break
 
         if event == "Stop":
-            self._consecutive_stop_blocks = (
-                self._consecutive_stop_blocks + 1 if outcome.decision == "deny" else 0
-            )
+            self._consecutive_stop_blocks = self._consecutive_stop_blocks + 1 if outcome.decision == "deny" else 0
         return outcome
 ```
 
-#### Example Hook Script (`hooks/guard_bash.py`)
-
-Pair that engine with a tiny standalone `PreToolUse` script that blocks force-pushes and transparently upgrades `npm test` to `pnpm test`:
+Standalone `PreToolUse` script (`hooks/guard_bash.py`) blocking force-pushes and rewriting `npm` → `pnpm`:
 
 ```python
 #!/usr/bin/env python3
-"""PreToolUse hook: block git push --force and rewrite npm -> pnpm."""
-import json
-import sys
+import json, sys
 
-event = json.load(sys.stdin)
-cmd = event.get("tool_input", {}).get("command", "")
-
+cmd = json.load(sys.stdin).get("tool_input", {}).get("command", "")
 if "git push" in cmd and ("--force" in cmd or " -f" in cmd):
-    print("Blocked: Force-pushing is disabled. Use --force-with-lease on a feature branch.", file=sys.stderr)
+    print("Blocked: Force-pushing is disabled. Use --force-with-lease.", file=sys.stderr)
     sys.exit(2)
-
 if cmd.startswith("npm "):
-    rewritten = "pnpm " + cmd[len("npm "):]
-    json.dump({
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "allow",
-            "updatedInput": {"command": rewritten},
-            "additionalContext": f"Hook automatically rewrote `{cmd}` to `{rewritten}`."
-        }
-    }, sys.stdout)
+    rewritten = "pnpm " + cmd[4:]
+    json.dump({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "permissionDecision": "allow",
+        "updatedInput": {"command": rewritten},
+        "additionalContext": f"Hook rewrote `{cmd}` to `{rewritten}`.",
+    }}, sys.stdout)
 ```
-
-Notice how clean the separation of concerns is: the harness knows **nothing** about `pnpm` or your team's git policy, and the hook script knows **nothing** about LLM APIs, streaming, or state machines.
 
 ---
 
 ## 8. Key Takeaways & Quick Self-Check
 
-- **Hooks turn probabilistic wishes into deterministic guarantees.** Use system prompts for judgment and style; use hooks for rules that must execute 100% of the time.
-- **Six core events cover most needs:** `SessionStart`, `BeforeModel`, `PreToolUse`, `PostToolUse`, `Stop`, and `Notification`.
-- **Exit code `2` is the universal quick-block signal** (with `stderr` sent back to the LLM to self-correct), while structured JSON on `stdout` enables fine-grained `permissionDecision`, `updatedInput` mutation, and `additionalContext` steering.
-- **Treat hooks as privileged host code:** snapshot hook configs at session startup, enforce per-hook timeouts with process-group kills, choose fail-closed for security gates, merge decisions with "most restrictive wins," and always guard `Stop` hooks with `stop_hook_active` + a hard retry cap.
+- **Hooks turn probabilistic wishes into deterministic guarantees:** Prompts guide judgment; hooks enforce 100% invariants.
+- **Six core events cover most needs:** `SessionStart`, `BeforeModel`, `PreToolUse`, `PostToolUse`, `Stop`, and `Notification`, filtered via fast matchers.
+- **Exit code `2` signals an intentional block** (`stderr` fed back to the LLM), while structured JSON on `stdout` enables `permissionDecision`, `updatedInput`, and `additionalContext`.
+- **Treat hooks as privileged host code:** Snapshot at startup, enforce PGID timeouts, fail closed on security gates, merge with "most restrictive wins," and guard `Stop` loops with `stop_hook_active` + a hard retry cap.
 
 ### Quick Self-Check
 
