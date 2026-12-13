@@ -40,21 +40,29 @@ Imagine designing cockpit controls for a skilled pilot who has never flown your 
 
 ## 3. The Big Picture
 
-Passing a `tools` array engages **two separate mechanisms**: the model reads your descriptions as prompt text, and `strict: true` constrains the output tokens at decode time.
+Passing a `tools` array engages **two mechanisms that work together on every generated token**: the LLM reads your descriptions as prompt text to decide *what* to pass, while `strict: true` compiles your JSON Schema into a state-machine rulebook that masks out illegal syntax tokens right before each token is picked.
 
 ```mermaid
-flowchart LR
-    DEV["Tool Definitions\n(JSON Schema + descriptions)"] --> SER["API serializes schemas into\ntool-definition tokens in context"]
-    SER --> LLM["LLM Forward Pass\n(next-token probabilities)"]
-    DEV -- "If strict: true" --> GRAM["Compiled Grammar / FSM"]
-    GRAM --> MASK["Token Masking\n(invalid tokens -> prob 0)"]
-    LLM --> MASK
-    MASK --> OUT["Schema-valid JSON arguments"]
-    OUT --> EXEC["Harness validates & runs tool"]
-    EXEC -- "Result or recovery hint" --> FB["Fed back to LLM"]
+flowchart TD
+    DEV["Your Tool Definitions\n(JSON Schema + descriptions)"]
+
+    DEV -- "Always" --> SER["Prompt Context\nAPI serializes names & descriptions\nso the LLM knows what to pass"]
+    DEV -- "If strict: true" --> GRAM["Compiled Grammar / State Machine\nServer rulebook tracking which\ntokens are legal at each JSON step"]
+
+    subgraph DECODE["LLM Decode Loop (repeats for every output token)"]
+        direction LR
+        LLM["LLM Forward Pass\nPredicts probabilities for\nall ~100k next tokens"] --> MASK["Token Masking & Sampler\nSets schema-breaking tokens to 0;\npicks from LLM's legal choices"]
+        MASK -- "Feed chosen token back" --> LLM
+    end
+
+    SER --> LLM
+    GRAM -- "Allowed-token mask\n(filters LLM scores)" --> MASK
+
+    MASK -- "Finished JSON" --> OUT["Schema-Valid JSON Arguments"]
+    OUT --> EXEC["Your Harness\nValidates semantics, runs tool,\nreturns result or recovery hint"]
 ```
 
-You need **both** levers:
+You need **both** levers (notice that the LLM always generates every token; `strict: true` never bypasses the model, it only filters out syntax-breaking tokens at sampling time):
 - **Descriptions, names, and examples** guide *semantics* (picking the right tool and sensible values).
 - **Constrained decoding (`strict: true`)** guarantees *syntax and types* (valid JSON matching your schema).
 

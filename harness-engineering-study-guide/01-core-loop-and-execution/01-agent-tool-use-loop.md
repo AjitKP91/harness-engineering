@@ -336,7 +336,7 @@ class LoopBudget:
 
 @dataclass
 class AgentLoopResult:
-    status: str  # "completed" | "cancelled" | "refused" | "budget_exhausted"
+    status: str  # "completed" | "cancelled" | "refused" | "budget_exhausted" | "error"
     final_text: str
     steps_taken: int
     total_tokens: int
@@ -397,7 +397,12 @@ class AgentHarnessLoop:
                 return AgentLoopResult("cancelled", "Stopped by user.", step - 1, total_tokens)
 
             # 1. Call the stateless LLM API with the full stateful conversation array.
-            response = self.call_llm(self.history, True)
+            #    call_llm retries transient failures itself (Ch. 02 & 05); anything it
+            #    re-raises is non-retryable, so stop cleanly without touching history.
+            try:
+                response = self.call_llm(self.history, True)
+            except Exception as exc:
+                return AgentLoopResult("error", f"LLM call failed: {exc}", step - 1, total_tokens)
             total_tokens += response.input_tokens + response.output_tokens
 
             # 2. Handle refusal immediately (do not auto-retry).
