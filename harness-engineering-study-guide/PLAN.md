@@ -15,9 +15,8 @@ Every topic guide follows the same humane, beginner-friendly progression:
 5. **4. Deep Dive: Subtopic by Subtopic:** Every subtopic explained from first principles with plain-English definitions, concrete payloads/examples, trade-off tables, and clean commented code.
 6. **5. How Real Harnesses Do It:** Grounded patterns from open-source and publicly documented systems (Claude Code, OpenAI Codex CLI, Gemini CLI, Aider, OpenCode, SWE-agent, MCP/ACP specs, etc.).
 7. **6. Common Pitfalls & Failure Modes:** Real mistakes engineers make and how to prevent them.
-8. **7. Build It Yourself: Mini-Lab / Concrete Blueprint:** A compact, understandable implementation example or design walkthrough.
-9. **8. Key Takeaways & Quick Self-Check:** Summary bullets + 3–4 self-check questions with collapsible `<details>` answers.
-10. **Footer Navigation:** `← Previous | Back to Table of Contents | Next →`.
+8. **7. Key Takeaways & Quick Self-Check:** Summary bullets + 3–4 self-check questions with collapsible `<details>` answers.
+9. **Footer Navigation:** `← Previous | Back to Table of Contents | Next →`.
 
 ---
 

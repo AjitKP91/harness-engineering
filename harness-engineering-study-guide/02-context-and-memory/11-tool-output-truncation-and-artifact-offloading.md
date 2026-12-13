@@ -1,4 +1,4 @@
-> **Module 2: Context & Memory** | Prerequisites: Chapters 09–10 | Reading Time: ~13 min
+> **Module 2: Context & Memory** | Prerequisites: Chapters 09–10 | Reading Time: ~9 min
 >
 > [← 10. Context Compaction & Summarization](./10-context-compaction-and-summarization.md) | [Table of Contents](../README.md) | [12. Progressive Disclosure & On-Demand Skills →](./12-progressive-disclosure-and-on-demand-skills.md)
 
@@ -98,7 +98,7 @@ When output exceeds the inline budget, write the full uncut text to a scratch fi
 
 ### 4.4 Content-Aware Sanitization (4 Pre-Truncation Filters)
 
-Normalize raw output *before* measuring lines or bytes (all four filters are implemented in Section 7's Mini-Lab):
+Normalize raw output *before* measuring lines or bytes:
 1. **Binary detection:** Inspect the first 8 KB for null bytes (`b"\x00"`), binary magic headers (`\x89PNG`, `%PDF-`, `PK\x03\x04`, `\x7fELF`), or >30% non-printable control bytes. Return a metadata stub (`size`, `sha256`, saved `.bin` path) instead of feeding garbage replacement chars to the tokenizer.
 2. **ANSI escape codes & `\r` progress bars:** Strip ANSI CSI/OSC sequences (`\x1b\[...`), normalize `\r\n` → `\n`, then for any line containing `\r`, keep only the text after the **last** `\r` (collapsing 100 `Downloading 1%...100%` frames into 1 line, often a 90% reduction on `docker build`/`curl`).
 3. **Monster single lines & inline base64 blobs:** Clamp lines above `500–2,000` chars with `... [line truncated: N chars total]`, and collapse `data:...;base64,...` strings (>200 chars) into `<omitted N base64 chars>`.
@@ -138,142 +138,7 @@ Make offloaded scratch files effortless to inspect without triggering a second b
 
 ---
 
-## 7. Build It Yourself: Mini-Lab
-
-Below is a compact, runnable **Python Output Guard & Artifact Offloader** implementing all four pre-truncation filters (binary detection, ANSI/`\r`/base64 cleaning, per-line clamping, and consecutive duplicate collapsing) plus dual line+byte budgeting, scratch-file offloading, and line-numbered asymmetric Head+Tail previews.
-
-```python
-from __future__ import annotations
-
-import hashlib
-import re
-from dataclasses import dataclass
-from pathlib import Path
-
-ANSI_ESCAPE_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
-BASE64_URI_RE = re.compile(r"(data:[a-zA-Z0-9.+/-]+;base64,)[A-Za-z0-9+/=]{200,}")
-
-
-@dataclass(frozen=True)
-class GuardConfig:
-    max_inline_lines: int = 120
-    max_inline_bytes: int = 16_000
-    max_line_chars: int = 800
-    head_lines: int = 20                      # ~25% head (startup + first error)
-    tail_lines: int = 50                      # ~75% tail (final stack trace + summary)
-    max_artifact_bytes: int = 20 * 1024 * 1024  # 20 MB disk safety cap
-
-
-def is_binary_bytes(data: bytes, sample_size: int = 8192) -> bool:
-    sample = data[:sample_size]
-    if not sample:
-        return False
-    if b"\x00" in sample:
-        return True
-    control = sum(1 for b in sample if b < 32 and b not in (9, 10, 13, 27))
-    return (control / len(sample)) > 0.30
-
-
-def sanitize_and_dedupe(text: str, max_line_chars: int) -> list[str]:
-    """Strip ANSI, collapse CR progress bars & base64 blobs, clamp lines, dedupe repeats."""
-    text = ANSI_ESCAPE_RE.sub("", text.replace("\r\n", "\n"))
-    text = BASE64_URI_RE.sub(
-        lambda m: f"{m.group(1)}<omitted {len(m.group(0)) - len(m.group(1))} base64 chars>", text
-    )
-    out: list[str] = []
-    prev: str | None = None
-    repeats = 0
-
-    def flush() -> None:
-        nonlocal repeats
-        if repeats:
-            out.append(f"  ... [previous line repeated {repeats} more times]")
-            repeats = 0
-
-    for line in text.split("\n"):
-        if "\r" in line:
-            frames = [p for p in line.split("\r") if p]
-            line = frames[-1] if frames else ""
-        if len(line) > max_line_chars:
-            line = f"{line[:max_line_chars]} ... [line truncated: {len(line)} chars total]"
-        if line == prev:
-            repeats += 1
-        else:
-            flush()
-            out.append(line)
-            prev = line
-    flush()
-    return out
-
-
-def guard_tool_output(
-    raw_bytes: bytes,
-    *,
-    tool_name: str,
-    call_id: str,
-    scratch_dir: Path,
-    exit_code: int | None = None,
-    duration_sec: float | None = None,
-    config: GuardConfig = GuardConfig(),
-) -> str:
-    """Turn raw tool bytes into a context-safe string; offload oversized output to disk."""
-    scratch_dir.mkdir(parents=True, exist_ok=True)
-    safe_tool = re.sub(r"[^a-zA-Z0-9_-]+", "_", tool_name)[:32]
-    meta = [p for p in [
-        f"exit_code={exit_code}" if exit_code is not None else "",
-        f"duration={duration_sec:.2f}s" if duration_sec is not None else "",
-    ] if p]
-    header = f"[{', '.join(meta)}]\n" if meta else ""
-
-    # 1. Binary guard
-    if is_binary_bytes(raw_bytes):
-        digest = hashlib.sha256(raw_bytes).hexdigest()[:12]
-        bin_path = scratch_dir / f"{call_id}_{safe_tool}.bin"
-        bin_path.write_bytes(raw_bytes[: config.max_artifact_bytes])
-        return f"{header}[Binary output: {len(raw_bytes):,} bytes, sha256={digest}...]\n[Saved to: {bin_path}]"
-
-    # 2. Decode, sanitize, clamp & dedupe
-    decoded = raw_bytes[: config.max_artifact_bytes].decode("utf-8", errors="replace")
-    lines = sanitize_and_dedupe(decoded, config.max_line_chars)
-    cleaned = "\n".join(lines)
-    total_lines, total_bytes = len(lines), len(cleaned.encode("utf-8"))
-
-    # 3. Fast path: fits both line AND byte inline budgets
-    if total_lines <= config.max_inline_lines and total_bytes <= config.max_inline_bytes:
-        return f"{header}{cleaned}"
-
-    # 4. Offload full cleaned output & build line-numbered asymmetric Head+Tail preview
-    artifact_path = scratch_dir / f"{call_id}_{safe_tool}.log"
-    artifact_path.write_text(cleaned, encoding="utf-8")
-
-    head_n = min(config.head_lines, total_lines)
-    tail_n = min(config.tail_lines, max(0, total_lines - head_n))
-    omitted = total_lines - head_n - tail_n
-    head_block = "\n".join(f"{i + 1:>6} | {lines[i]}" for i in range(head_n))
-    tail_block = "\n".join(f"{i + 1:>6} | {lines[i]}" for i in range(total_lines - tail_n, total_lines))
-
-    preview = (
-        f"{header}[Output truncated: {head_n} head + {tail_n} tail of {total_lines:,} lines "
-        f"({total_bytes / 1024:.1f} KB)]\n"
-        f"[Full output saved to: {artifact_path}]\n"
-        f"[Tip: Use grep(pattern, '{artifact_path}') or read_file('{artifact_path}', start_line, end_line)]\n\n"
-        f"--- HEAD ---\n{head_block}\n\n"
-        f"... [{omitted:,} lines omitted - see {artifact_path}] ...\n\n"
-        f"--- TAIL ---\n{tail_block}"
-    )
-
-    # Final UTF-8-safe hard byte ceiling
-    raw_preview = preview.encode("utf-8")
-    if len(raw_preview) > config.max_inline_bytes:
-        suffix = f"\n... [hard-capped; full output at {artifact_path}]"
-        budget = max(0, config.max_inline_bytes - len(suffix.encode("utf-8")))
-        preview = raw_preview[:budget].decode("utf-8", errors="ignore") + suffix
-    return preview
-```
-
----
-
-## 8. Key Takeaways & Quick Self-Check
+## 7. Key Takeaways & Quick Self-Check
 
 ### Key Takeaways
 - **Guard the front door:** One unfiltered `cat`, `rg`, or `npm test` can overflow a 200k window before compaction runs.

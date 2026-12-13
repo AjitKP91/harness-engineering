@@ -144,18 +144,23 @@ export function renderChapterView(
   const cleanups: (() => void)[] = [];
   const proseEl = root.querySelector<HTMLElement>('#chapter-prose')!;
 
-  // Mount interactive labs inside Section 7 ("Build It Yourself: Mini-Lab")
-  // so first-time readers get the intuition and big picture before experimenting.
+  // Mount interactive browser simulators right before Section 7 ("Key Takeaways & Quick Self-Check")
+  // so first-time readers get the intuition, deep dive, and pitfalls before experimenting.
   if (chapter.labIds.length > 0) {
     const labsMount = document.createElement('div');
     labsMount.id = 'chapter-labs-mount';
     labsMount.className = 'inline-lab-mount';
 
-    const section7Heading = Array.from(proseEl.querySelectorAll<HTMLElement>('h2')).find((h) =>
-      h.id.startsWith('7-build-it-yourself')
+    const takeawaysHeading = Array.from(proseEl.querySelectorAll<HTMLElement>('h2')).find((h) =>
+      h.id.startsWith('7-key-takeaways')
     );
-    if (section7Heading) {
-      section7Heading.insertAdjacentElement('afterend', labsMount);
+    if (takeawaysHeading) {
+      const anchorTarget =
+        takeawaysHeading.previousElementSibling?.tagName === 'HR'
+          ? takeawaysHeading.previousElementSibling
+          : takeawaysHeading;
+      anchorTarget.insertAdjacentElement('beforebegin', labsMount);
+      labsMount.insertAdjacentElement('beforebegin', document.createElement('hr'));
     } else {
       proseEl.appendChild(labsMount);
     }
