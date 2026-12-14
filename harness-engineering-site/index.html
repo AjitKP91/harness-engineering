@@ -11,16 +11,31 @@
     <meta name="color-scheme" content="light dark" />
     <script>
       try {
-        const saved = localStorage.getItem("color-scheme");
-        if (saved === "light" || saved === "dark") {
-          document.querySelector('meta[name="color-scheme"]').content = saved;
+        const darkPalettes = { midnight: true, abyss: true };
+        const raw = localStorage.getItem("he-appearance");
+        if (raw) {
+          const ap = JSON.parse(raw);
+          const root = document.documentElement;
+          if (ap.palette) {
+            root.dataset.palette = ap.palette;
+            document.querySelector('meta[name="color-scheme"]').content = darkPalettes[ap.palette] ? "dark" : "light";
+          }
+          if (ap.font) root.dataset.font = ap.font;
+          if (ap.textSize) root.dataset.textSize = ap.textSize;
+          if (ap.width) root.dataset.width = ap.width;
+        } else {
+          const saved = localStorage.getItem("color-scheme");
+          if (saved === "light" || saved === "dark") {
+            document.querySelector('meta[name="color-scheme"]').content = saved;
+            document.documentElement.dataset.palette = saved === "dark" ? "midnight" : "ember";
+          }
         }
       } catch {}
     </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,500;0,6..72,600;0,6..72,700;1,6..72,500&display=swap"
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Serif:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,500;0,6..72,600;0,6..72,700;1,6..72,500&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
   </head>

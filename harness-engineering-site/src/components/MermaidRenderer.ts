@@ -1,5 +1,5 @@
 import mermaid from 'mermaid';
-import { getEffectiveScheme } from './ThemeToggle';
+import { getActivePalette } from './ThemeToggle';
 import { attachDialogFallbacks, closeDialogSmoothly } from '../utils/modernDom';
 
 let lightboxInitialized = false;
@@ -8,7 +8,7 @@ let panX = 0;
 let panY = 0;
 
 function configureMermaid(): void {
-  const isDark = getEffectiveScheme() === 'dark';
+  const m = getActivePalette().mermaid;
   mermaid.initialize({
     startOnLoad: false,
     securityLevel: 'loose',
@@ -17,10 +17,10 @@ function configureMermaid(): void {
     flowchart: {
       htmlLabels: true,
       curve: 'basis',
-      nodeSpacing: 44,
-      rankSpacing: 52,
-      padding: 14,
-      wrappingWidth: 260,
+      nodeSpacing: 32,
+      rankSpacing: 38,
+      padding: 10,
+      wrappingWidth: 240,
       useMaxWidth: true,
     },
     sequence: {
@@ -30,63 +30,34 @@ function configureMermaid(): void {
       mirrorActors: false,
       useMaxWidth: true,
     },
-    themeVariables: isDark
-      ? {
-          fontSize: '14px',
-          background: '#10151e',
-          primaryColor: '#1a2333',
-          primaryTextColor: '#f1ede6',
-          primaryBorderColor: '#f59e0b',
-          secondaryColor: '#13262d',
-          secondaryTextColor: '#f1ede6',
-          secondaryBorderColor: '#2dd4bf',
-          tertiaryColor: '#1b2232',
-          tertiaryTextColor: '#f1ede6',
-          lineColor: '#94a3b8',
-          textColor: '#f1ede6',
-          mainBkg: '#1a2333',
-          nodeBorder: '#f59e0b',
-          edgeLabelBackground: '#131822',
-          clusterBkg: '#121824',
-          clusterBorder: '#334155',
-          actorBkg: '#1a2333',
-          actorBorder: '#2dd4bf',
-          actorTextColor: '#f1ede6',
-          signalColor: '#f1ede6',
-          labelBoxBkgColor: '#1a2130',
-          labelTextColor: '#f1ede6',
-          noteBkgColor: '#1e293b',
-          noteTextColor: '#f1ede6',
-          noteBorderColor: '#f59e0b',
-        }
-      : {
-          fontSize: '14px',
-          background: '#f6f3ec',
-          primaryColor: '#ffffff',
-          primaryTextColor: '#181715',
-          primaryBorderColor: '#c85a17',
-          secondaryColor: '#eef8f6',
-          secondaryTextColor: '#181715',
-          secondaryBorderColor: '#0f766e',
-          tertiaryColor: '#f1ede4',
-          tertiaryTextColor: '#181715',
-          lineColor: '#57534e',
-          textColor: '#181715',
-          mainBkg: '#ffffff',
-          nodeBorder: '#c85a17',
-          edgeLabelBackground: '#faf8f4',
-          clusterBkg: '#faf8f4',
-          clusterBorder: '#d6d3cd',
-          actorBkg: '#ffffff',
-          actorBorder: '#0f766e',
-          actorTextColor: '#181715',
-          signalColor: '#181715',
-          labelBoxBkgColor: '#f1ede4',
-          labelTextColor: '#181715',
-          noteBkgColor: '#fef3c7',
-          noteTextColor: '#181715',
-          noteBorderColor: '#c85a17',
-        },
+    themeVariables: {
+      fontSize: '14px',
+      background: m.background,
+      primaryColor: m.primaryColor,
+      primaryTextColor: m.primaryTextColor,
+      primaryBorderColor: m.primaryBorderColor,
+      secondaryColor: m.secondaryColor,
+      secondaryTextColor: m.primaryTextColor,
+      secondaryBorderColor: m.secondaryBorderColor,
+      tertiaryColor: m.tertiaryColor,
+      tertiaryTextColor: m.primaryTextColor,
+      lineColor: m.lineColor,
+      textColor: m.primaryTextColor,
+      mainBkg: m.primaryColor,
+      nodeBorder: m.primaryBorderColor,
+      edgeLabelBackground: m.edgeLabelBackground,
+      clusterBkg: m.clusterBkg,
+      clusterBorder: m.clusterBorder,
+      actorBkg: m.primaryColor,
+      actorBorder: m.secondaryBorderColor,
+      actorTextColor: m.primaryTextColor,
+      signalColor: m.primaryTextColor,
+      labelBoxBkgColor: m.tertiaryColor,
+      labelTextColor: m.primaryTextColor,
+      noteBkgColor: m.noteBkgColor,
+      noteTextColor: m.primaryTextColor,
+      noteBorderColor: m.primaryBorderColor,
+    },
   });
 }
 
@@ -174,14 +145,20 @@ export function openDiagramLightbox(svgMarkup: string, title = 'Architecture Dia
   const zoomLabel = document.getElementById('diagram-zoom-label');
   if (!dialog || !canvas) return;
 
-  currentZoom = 1.15;
+  currentZoom = 1;
   panX = 0;
   panY = 0;
   canvas.innerHTML = svgMarkup;
-  const svg = canvas.querySelector('svg');
+  const svg = canvas.querySelector<SVGSVGElement>('svg');
   if (svg) {
+    const vb = svg.viewBox?.baseVal;
+    const natW = Number(svg.dataset.naturalW) || (vb && vb.width > 0 ? Math.ceil(vb.width) : 820);
+    const natH = Number(svg.dataset.naturalH) || (vb && vb.height > 0 ? Math.ceil(vb.height) : 520);
+    const fitW = Math.min(window.innerWidth * 0.86, 1100);
+    const fitH = Math.max(360, window.innerHeight * 0.76);
+    const scale = Math.min(1.2, fitW / natW, fitH / natH);
     svg.style.maxWidth = 'none';
-    svg.style.width = 'min(920px, 85vw)';
+    svg.style.width = `${Math.max(240, Math.round(natW * scale))}px`;
     svg.style.height = 'auto';
   }
   canvas.style.transform = `translate(0px, 0px) scale(${currentZoom})`;
@@ -220,6 +197,24 @@ export async function renderMermaidDiagrams(container: HTMLElement): Promise<voi
     try {
       const { svg } = await mermaid.render(svgId, rawCode, scratch);
       stageEl.innerHTML = svg;
+      const svgEl = stageEl.querySelector<SVGSVGElement>('svg');
+      if (svgEl) {
+        const vb = svgEl.viewBox?.baseVal;
+        const naturalW = vb && vb.width > 0 ? Math.ceil(vb.width) : 0;
+        const naturalH = vb && vb.height > 0 ? Math.ceil(vb.height) : 0;
+        if (naturalW > 0) {
+          svgEl.dataset.naturalW = String(naturalW);
+          svgEl.dataset.naturalH = String(naturalH);
+          const maxInlineH = 620;
+          let cappedW = naturalW;
+          if (naturalH > maxInlineH) {
+            cappedW = Math.max(260, Math.round(naturalW * (maxInlineH / naturalH)));
+          }
+          svgEl.style.width = '100%';
+          svgEl.style.maxWidth = `min(100%, ${cappedW}px)`;
+          svgEl.style.height = 'auto';
+        }
+      }
     } catch {
       stageEl.innerHTML = `<pre class="lab-pre">${rawCode.replace(/</g, '&lt;')}</pre>`;
     } finally {

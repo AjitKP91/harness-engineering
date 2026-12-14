@@ -51,17 +51,24 @@ Never dump an assistant turn's tool calls straight into bare `asyncio.gather()`.
 
 ```mermaid
 flowchart TD
-    A["Assistant Message with N Tool Calls"] --> B["Classify Per Call (Safe Read vs. Unsafe Write)"]
-    B --> C["Partition into Ordered Batches"]
-    C --> D["Batch 1: Read-Only Fan-Out (call_1, call_2, call_3)"]
-    D --> E["Run Concurrently (Semaphore + Timeout + Cancel Event)"]
-    E --> F["Batch 2: Serial Write Barrier (call_4: edit_file)"]
-    F --> G["Run Alone Under Exclusive Order"]
-    G --> H["Batch 3: Read-Only Fan-Out (call_5, call_6)"]
-    H --> I["Run Concurrently"]
-    I --> J["Gather Results in Original Call Order"]
-    J --> K["Verify 1-to-1 tool_use_id -> tool_result Match"]
-    K --> L["Append Tool Results & Call LLM"]
+    IN["Assistant Message with 6 Tool Calls\nClassify each call: Safe Read vs. Unsafe Write"]
+    IN --> C1 & C2 & C3
+
+    subgraph B1["Batch 1: Read-Only Fan-Out (Concurrent · Semaphore + Timeout)"]
+        C1["call_1: read_file"]
+        C2["call_2: read_file"]
+        C3["call_3: grep_code"]
+    end
+
+    C1 & C2 & C3 --> B2["Batch 2: Serial Write Barrier\ncall_4: edit_file (runs alone under exclusive order)"]
+    B2 --> C5 & C6
+
+    subgraph B3["Batch 3: Post-Edit Fan-Out (Concurrent)"]
+        C5["call_5: read_file"]
+        C6["call_6: grep_code"]
+    end
+
+    C5 & C6 --> OUT["Gather in Original Call Order\nVerify 1-to-1 tool_use_id -> tool_result & Call LLM"]
 ```
 
 Notice how **Batch 2 acts as a barrier**: all reads in Batch 1 finish before `edit_file` touches disk, and `edit_file` finishes before Batch 3 reads or tests the updated file.
